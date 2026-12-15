@@ -133,7 +133,9 @@ export function Workspace() {
 
   return (
     <div className={floating.collapsed ? "mini-wrap" : "shell"} data-theme={theme}>
-      {floating.collapsed ? <section className="mini-pill" aria-label="openSkydive mini mode">
+      {floating.collapsed ? <section className="mini-pill" aria-label="openSkydive mini mode" onPointerDown={event => {
+        if (event.button === 0 && !(event.target as HTMLElement).closest("button")) floating.drag();
+      }}>
         <img src={avatar} alt="" />
         <div className="mini-caption" role="status">
           <strong>{status}</strong>
