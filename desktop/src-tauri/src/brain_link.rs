@@ -6,7 +6,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use skydive_brain::{Planner, Receipt};
 use skydive_protocol::{
-    Action, Observation, Request, Status,
+    Action, Observation, Request, Status, command,
     media::{Frame, Kind},
 };
 use std::{
@@ -63,7 +63,7 @@ enum ClientEvent {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum BrainEvent {
     Hello { version: u32, nonce: Uuid },
-    Command { action: Action },
+    Command { line: String },
     Error { message: String },
 }
 
@@ -192,7 +192,7 @@ impl Planner for BrainClient {
         )
         .await?;
         match receive(&mut wire.socket).await? {
-            BrainEvent::Command { action } => Ok(action),
+            BrainEvent::Command { line } => command::decode(&line).context("Invalid brain command"),
             BrainEvent::Error { message } => bail!("{message}"),
             BrainEvent::Hello { .. } => bail!("Unexpected brain handshake"),
         }
@@ -327,8 +327,12 @@ pub fn serve(runtime: tokio::runtime::Runtime) -> Result<()> {
                     status: r.status,
                 })
                 .collect();
-            let response = match planner.next(&request, &observation, &history).await {
-                Ok(action) => BrainEvent::Command { action },
+            let response = match planner
+                .next(&request, &observation, &history)
+                .await
+                .and_then(|action| command::encode(&action).context("Cannot encode brain command"))
+            {
+                Ok(line) => BrainEvent::Command { line },
                 Err(error) => BrainEvent::Error {
                     message: error.to_string(),
                 },

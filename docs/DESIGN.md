@@ -30,7 +30,10 @@ kind tag, float64 elapsed seconds and uint32 sequence (both big endian), then
 the payload. Kind 1 is JPEG; kinds 2 and 3 are reserved for 24 kHz mono PCM16
 little-endian input and output. Identical screenshots reuse the latest sequence;
 an observation with no reference cannot reuse an earlier picture. Model actions
-are parsed in the child and deserialized and validated
+are parsed in the child and emitted one command per step as a newline-terminated
+`VERB {arguments}` line inside a JSON control message, for example
+`CLICK {"element":"button-id","intent":"Activate OK."}`. The desktop re-parses
+the line to a typed action and validates it
 again by the host. The host owns the task state machine and gate and is the
 only process that can post input. The control messages are independent of
 Freefall; continuous capture and audio transport are not active yet.
