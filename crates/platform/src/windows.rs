@@ -9,15 +9,18 @@ use ::windows::{
             },
             Ole::{SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound},
             SystemInformation::GetSystemDirectoryW,
-            Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+            Threading::{
+                AttachThreadInput, GetCurrentThreadId, GetProcessTimes, OpenProcess,
+                PROCESS_QUERY_LIMITED_INFORMATION,
+            },
         },
-        UI::{Accessibility::*, WindowsAndMessaging::*},
+        UI::{Accessibility::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
     core::{BOOL, BSTR},
 };
 use anyhow::{Context, ensure};
 use skydive_protocol::{Action, Chord, Element, LocalApp, ScrollAxis};
-use std::{ffi::c_void, sync::atomic::Ordering};
+use std::{ffi::c_void, sync::atomic::Ordering, thread, time::Duration};
 use uuid::Uuid;
 
 struct Process(HANDLE);
@@ -57,19 +60,24 @@ fn identity(hwnd: HWND) -> Result<(String, u32, Process)> {
     Ok((format!("{}:{pid}:{time}", hwnd.0 as usize), pid, process))
 }
 
-fn selected(id: &str) -> Result<(HWND, u32, Process, RECT)> {
+fn selected_handle(id: &str) -> Result<(HWND, u32, Process)> {
     let (handle, _) = id.split_once(':').context("Invalid window ID")?;
     let hwnd = HWND(handle.parse::<usize>()? as *mut c_void);
     ensure!(
-        unsafe {
-            IsWindow(Some(hwnd)).as_bool()
-                && IsWindowVisible(hwnd).as_bool()
-                && !IsIconic(hwnd).as_bool()
-        },
+        unsafe { IsWindow(Some(hwnd)).as_bool() && IsWindowVisible(hwnd).as_bool() },
         "Target must be open and visible"
     );
     let (actual, pid, process) = identity(hwnd)?;
     ensure!(actual == id, "Window identity changed; select it again");
+    Ok((hwnd, pid, process))
+}
+
+fn selected(id: &str) -> Result<(HWND, u32, Process, RECT)> {
+    let (hwnd, pid, process) = selected_handle(id)?;
+    ensure!(
+        !unsafe { IsIconic(hwnd).as_bool() },
+        "Target must be open and visible"
+    );
     let mut rect = RECT::default();
     unsafe { GetWindowRect(hwnd, &mut rect)? };
     ensure!(
@@ -319,17 +327,84 @@ fn ready(stopped: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
-fn focus(hwnd: HWND) -> Result<()> {
-    unsafe {
-        if GetForegroundWindow() != hwnd {
-            let _ = SetForegroundWindow(hwnd);
+struct AttachedInput(u32, u32);
+
+impl AttachedInput {
+    fn foreground() -> Option<Self> {
+        unsafe {
+            let current = GetCurrentThreadId();
+            let foreground = GetWindowThreadProcessId(GetForegroundWindow(), None);
+            if foreground == 0 || current == foreground {
+                return None;
+            }
+            let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE);
+            AttachThreadInput(current, foreground, true)
+                .as_bool()
+                .then_some(Self(current, foreground))
         }
-        ensure!(
-            GetForegroundWindow() == hwnd,
-            "Could not focus the selected window"
-        );
     }
-    Ok(())
+}
+
+impl Drop for AttachedInput {
+    fn drop(&mut self) {
+        let _ = unsafe { AttachThreadInput(self.0, self.1, false) };
+    }
+}
+
+fn focus(
+    hwnd: HWND,
+    window: &str,
+    node: &IUIAutomationElement,
+    stopped: &AtomicBool,
+) -> Result<()> {
+    let validate = || -> Result<()> {
+        ready(stopped)?;
+        selected_handle(window)?;
+        Ok(())
+    };
+    let foreground =
+        || -> bool { unsafe { GetForegroundWindow() == hwnd && !IsIconic(hwnd).as_bool() } };
+    for (attempt, delay) in [15, 35, 70].into_iter().enumerate() {
+        validate()?;
+        unsafe {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+            }
+            if !foreground() {
+                let _ = node.SetFocus();
+            }
+            if !foreground() {
+                validate()?;
+                if attempt == 0 {
+                    let _ = SetForegroundWindow(hwnd);
+                } else {
+                    if attempt == 2 {
+                        let mut foreground_pid = 0;
+                        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut foreground_pid));
+                        if foreground_pid == std::process::id()
+                            && [VK_MENU, VK_CONTROL, VK_SHIFT, VK_LWIN, VK_RWIN]
+                                .into_iter()
+                                .all(|key| GetAsyncKeyState(i32::from(key.0)) >= 0)
+                        {
+                            keybd_event(VK_MENU.0 as u8, 0, KEYBD_EVENT_FLAGS(0), 0);
+                            keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, 0);
+                        }
+                    }
+                    let _attached = AttachedInput::foreground();
+                    let _ = BringWindowToTop(hwnd);
+                    let _ = SetForegroundWindow(hwnd);
+                }
+            }
+        }
+        if !foreground() {
+            thread::sleep(Duration::from_millis(delay));
+        }
+        validate()?;
+        if foreground() {
+            return Ok(());
+        }
+    }
+    bail!("Could not focus the selected window")
 }
 
 fn pattern_action(action: &Action, entry: &Entry, stopped: &AtomicBool) -> Result<bool> {
@@ -355,11 +430,31 @@ fn pattern_action(action: &Action, entry: &Entry, stopped: &AtomicBool) -> Resul
             }
             Action::Click { .. } | Action::Invoke { .. } => {
                 pattern!(IUIAutomationInvokePattern, UIA_InvokePatternId, p => p.Invoke());
+                if node.CurrentControlType()? == UIA_MenuItemControlTypeId {
+                    pattern!(IUIAutomationExpandCollapsePattern, UIA_ExpandCollapsePatternId, p => p.Expand());
+                }
                 pattern!(IUIAutomationTogglePattern, UIA_TogglePatternId, p => p.Toggle());
                 pattern!(IUIAutomationSelectionItemPattern, UIA_SelectionItemPatternId, p => p.Select());
             }
             Action::Select { .. } => {
                 pattern!(IUIAutomationSelectionItemPattern, UIA_SelectionItemPatternId, p => p.Select());
+            }
+            Action::KeyChord { chord, .. }
+                if chord.ctrl
+                    && !chord.alt
+                    && !chord.shift
+                    && chord.key == "a"
+                    && matches!(entry.element.role.as_str(), "edit" | "document") =>
+            {
+                if let Ok(text) =
+                    node.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                    && text.SupportedTextSelection()? != SupportedTextSelection_None
+                {
+                    let range = text.DocumentRange()?;
+                    ready(stopped)?;
+                    range.Select()?;
+                    return Ok(true);
+                }
             }
             Action::Expand { expanded, .. } => {
                 pattern!(IUIAutomationExpandCollapsePattern, UIA_ExpandCollapsePatternId, p =>
@@ -466,6 +561,19 @@ fn fallback(
     stopped: &AtomicBool,
 ) -> Result<()> {
     use enigo::{Axis, Button, Coordinate, Direction, Enigo, Mouse, Settings};
+    let keyboard = matches!(action, Action::KeyChord { .. });
+    ensure!(
+        keyboard
+            || matches!(
+                action,
+                Action::Click { .. }
+                    | Action::Invoke { .. }
+                    | Action::DoubleClick { .. }
+                    | Action::Select { .. }
+                    | Action::Scroll { .. }
+            ),
+        "The selected element does not expose the required accessibility pattern"
+    );
     let check = || -> Result<()> {
         ready(stopped)?;
         ensure!(
@@ -476,14 +584,19 @@ fn fallback(
             unsafe {
                 !target.node.CurrentIsPassword()?.as_bool()
                     && target.node.CurrentIsEnabled()?.as_bool()
+                    && !target.node.CurrentIsOffscreen()?.as_bool()
             } && rect_for(unsafe { target.node.CurrentBoundingRectangle()? }, bounds)
                 == Some(target.element.rect),
             "The approved target changed before input"
         );
         Ok(())
     };
-    ready(stopped)?;
-    focus(hwnd)?;
+    let focus_node = if keyboard {
+        target.node.clone()
+    } else {
+        unsafe { uia.ElementFromHandle(hwnd)? }
+    };
+    focus(hwnd, window, &focus_node, stopped)?;
     check()?;
     let mut input = Enigo::new(&Settings::default())?;
     if let Action::KeyChord { chord, .. } = action {
@@ -498,17 +611,6 @@ fn fallback(
             Ok(())
         });
     }
-    ensure!(
-        matches!(
-            action,
-            Action::Click { .. }
-                | Action::Invoke { .. }
-                | Action::DoubleClick { .. }
-                | Action::Select { .. }
-                | Action::Scroll { .. }
-        ),
-        "The selected element does not expose the required accessibility pattern"
-    );
     let r = target.element.rect;
     let point = POINT {
         x: bounds.left + i32::try_from(r.x + r.width / 2)?,
@@ -574,15 +676,18 @@ impl Platform for Native {
     ) -> Result<Observation> {
         require_drive(approval, initial)?;
         let p = approval.proposal();
-        let (hwnd, pid, _, bounds) = selected(&p.window)?;
         ready(stopped)?;
         match p.action {
             Action::Highlight { .. } => bail!("Preview cannot post input"),
             Action::FocusWindow { .. } => {
-                focus(hwnd)?;
+                let (hwnd, _, _) = selected_handle(&p.window)?;
+                let _com = Apartment::enter()?;
+                let root = unsafe { automation()?.ElementFromHandle(hwnd)? };
+                focus(hwnd, &p.window, &root, stopped)?;
                 return observe(&p.window, false);
             }
             Action::LaunchApp { app, .. } => {
+                selected(&p.window)?;
                 let executable = match app {
                     LocalApp::Calculator => "calc.exe",
                     LocalApp::Notepad => "notepad.exe",
@@ -603,6 +708,7 @@ impl Platform for Native {
             }
             _ => {}
         }
+        let (hwnd, pid, _, bounds) = selected(&p.window)?;
         let element = p
             .action
             .element()

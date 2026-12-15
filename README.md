@@ -31,9 +31,9 @@ Run `scripts/windows-e2e.ps1` in an interactive PowerShell session to open a
 disposable Notepad document, launch Calculator, exercise all three modes and
 both multi-step workflows with the offline planner, and launch the built app
 for visual review. Close any existing Calculator windows first. No provider
-credentials are needed. Windows may refuse to foreground a target for mouse
-or keyboard fallback. In that case Drive stops rather than sending input to
-another window; the Notepad shortcut check requires the editor to have focus.
+credentials are needed. Select All uses UI Automation when the editor supports
+it. If Windows refuses to foreground a target for mouse or keyboard fallback,
+Drive stops rather than sending input to another window.
 
 Try `compute 12+30` in a fresh Calculator window or `type and select hello`
 in a disposable Notepad document. Drive asks you to approve every action,

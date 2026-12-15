@@ -103,7 +103,7 @@ impl Planner for Demo {
                     intent: String::new(),
                 },
                 _ => Action::Done {
-                    intent: "Text entered and Select All shortcut sent.".into(),
+                    intent: "Text entered and Select All applied.".into(),
                 },
             });
         }

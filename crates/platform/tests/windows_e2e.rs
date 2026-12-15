@@ -75,7 +75,7 @@ async fn calculator_and_notepad_multi_step() {
             notepad,
             "type and select openSkydive multi-step",
             2,
-            "Text entered and Select All shortcut sent.",
+            "Text entered and Select All applied.",
         ),
     ] {
         let mut matches = Native
@@ -132,9 +132,9 @@ async fn calculator_and_notepad_multi_step() {
         if let Some(evidence) = std::env::var_os("OPENSKYDIVE_E2E_EVIDENCE") {
             use base64::{Engine, engine::general_purpose::STANDARD};
             let file = if count == 6 {
-                "round2-calculator-42.jpg"
+                "script-calculator-42.jpg"
             } else {
-                "round2-notepad-multi-step.jpg"
+                "script-notepad-select-all.jpg"
             };
             let jpeg = Native.observe(&frame.window, true).unwrap().jpeg.unwrap();
             let jpeg = STANDARD.decode(jpeg).unwrap();
