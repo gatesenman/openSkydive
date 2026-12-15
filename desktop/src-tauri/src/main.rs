@@ -1,0 +1,362 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use anyhow::{Context, Result};
+use serde::Deserialize;
+use skydive_brain::{Demo, HttpPlanner, Pending, Vendor};
+use skydive_platform::{Native, Platform, Window};
+use skydive_protocol::{Action, Observation, Proposal, Request, Status};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::Instant;
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+#[derive(Default)]
+struct Session(Mutex<Option<Arc<Task>>>);
+
+#[derive(Default)]
+struct Task {
+    stopped: AtomicBool,
+    pending: Mutex<Option<(Pending, Observation)>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Provider {
+    Demo,
+    OpenAi,
+    Anthropic,
+    Gemini,
+}
+
+#[derive(Deserialize)]
+struct Settings {
+    provider: Provider,
+    endpoint: String,
+    model: String,
+    share_image: bool,
+}
+
+impl Settings {
+    fn entry(&self) -> Result<keyring::Entry> {
+        let vendor = match self.provider {
+            Provider::Demo => anyhow::bail!("Demo does not use a key"),
+            Provider::OpenAi => "openai",
+            Provider::Anthropic => "anthropic",
+            Provider::Gemini => "gemini",
+        };
+        Ok(keyring::Entry::new(
+            "openSkydive",
+            &format!("{vendor}:{}", self.endpoint.trim()),
+        )?)
+    }
+
+    fn planner(&self) -> Result<Option<HttpPlanner>> {
+        let vendor = match self.provider {
+            Provider::Demo => return Ok(None),
+            Provider::OpenAi => Vendor::OpenAi,
+            Provider::Anthropic => Vendor::Anthropic,
+            Provider::Gemini => Vendor::Gemini,
+        };
+        let key = match self.entry()?.get_password() {
+            Ok(key) => Some(key),
+            Err(keyring::Error::NoEntry) => None,
+            Err(_) => anyhow::bail!("Cannot read the OS keychain"),
+        };
+        Ok(Some(HttpPlanner::new(
+            vendor,
+            &self.endpoint,
+            self.model.clone(),
+            key.as_deref(),
+        )?))
+    }
+}
+
+fn require_main(window: &WebviewWindow) -> Result<(), String> {
+    if window.label() == "main" {
+        Ok(())
+    } else {
+        Err("Only the main panel can run this command".into())
+    }
+}
+
+fn error(err: impl std::fmt::Display) -> String {
+    err.to_string()
+}
+
+#[tauri::command]
+async fn list_windows(window: WebviewWindow) -> Result<Vec<Window>, String> {
+    require_main(&window)?;
+    tauri::async_runtime::spawn_blocking(|| Native.windows())
+        .await
+        .map_err(error)?
+        .map_err(error)
+}
+
+#[tauri::command]
+async fn save_key(window: WebviewWindow, settings: Settings, key: String) -> Result<(), String> {
+    require_main(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = settings.entry().map_err(error)?;
+        let result = if key.is_empty() {
+            entry.delete_credential()
+        } else {
+            entry.set_password(&key)
+        };
+        match result {
+            Ok(()) => Ok(()),
+            Err(keyring::Error::NoEntry) if key.is_empty() => Ok(()),
+            Err(_) => Err("Cannot update the OS keychain".into()),
+        }
+    })
+    .await
+    .map_err(error)?
+}
+
+fn dismiss(app: &AppHandle) {
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.hide();
+    }
+}
+
+fn stop_current(app: &AppHandle) {
+    let state = app.state::<Session>();
+    if let Some(task) = state.0.lock().unwrap().take() {
+        task.stopped.store(true, Ordering::SeqCst);
+    }
+    dismiss(app);
+    let _ = app.emit_to("main", "task-stopped", ());
+}
+
+#[tauri::command]
+fn stop(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    require_main(&window)?;
+    stop_current(&app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn propose(
+    window: WebviewWindow,
+    app: AppHandle,
+    request: Request,
+    settings: Settings,
+) -> Result<Proposal, String> {
+    require_main(&window)?;
+    dismiss(&app);
+    let task = Arc::new(Task::default());
+    if let Some(previous) = app
+        .state::<Session>()
+        .0
+        .lock()
+        .unwrap()
+        .replace(task.clone())
+    {
+        previous.stopped.store(true, Ordering::SeqCst);
+    }
+    let image = settings.share_image && !matches!(settings.provider, Provider::Demo);
+    let target = request.window.clone();
+    let (observation, planner) = tauri::async_runtime::spawn_blocking(move || {
+        Ok::<_, anyhow::Error>((Native.observe(&target, image)?, settings.planner()?))
+    })
+    .await
+    .map_err(error)?
+    .map_err(error)?;
+    let provider: &dyn skydive_brain::Planner = match &planner {
+        Some(p) => p,
+        None => &Demo,
+    };
+    let pending = skydive_brain::plan(request, &observation, provider)
+        .await
+        .map_err(error)?;
+    let proposal = pending.proposal().clone();
+    let id = proposal.window.clone();
+    let rect = proposal.rect;
+    let (x, y) = tauri::async_runtime::spawn_blocking(move || Native.screen_position(&id, rect))
+        .await
+        .map_err(error)?
+        .map_err(error)?;
+    let state = app.state::<Session>();
+    let session = state.0.lock().unwrap();
+    if task.stopped.load(Ordering::SeqCst)
+        || session.as_ref().is_none_or(|s| !Arc::ptr_eq(s, &task))
+    {
+        return Err("Task was stopped".into());
+    }
+    let overlay = app
+        .get_webview_window("overlay")
+        .ok_or("Highlight window is unavailable")?;
+    overlay.set_ignore_cursor_events(true).map_err(error)?;
+    overlay
+        .set_position(PhysicalPosition::new(x, y))
+        .map_err(error)?;
+    overlay
+        .set_size(PhysicalSize::new(rect.width, rect.height))
+        .map_err(error)?;
+    let intent = match &proposal.action {
+        Action::Highlight { intent, .. } | Action::TypeText { intent, .. } => intent,
+    };
+    app.emit_to("overlay", "highlight", intent).map_err(error)?;
+    overlay.show().map_err(error)?;
+    if proposal.needs_approval {
+        *task.pending.lock().unwrap() = Some((pending, observation));
+    }
+    Ok(proposal)
+}
+
+#[tauri::command]
+async fn approve(window: WebviewWindow, app: AppHandle, id: String) -> Result<Status, String> {
+    require_main(&window)?;
+    let task = app
+        .state::<Session>()
+        .0
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or("No pending task")?;
+    let (pending, observation) = task
+        .pending
+        .lock()
+        .unwrap()
+        .take()
+        .ok_or("No pending approval")?;
+    if pending.proposal().id != id || task.stopped.load(Ordering::SeqCst) {
+        return Ok(Status::Stopped);
+    }
+    dismiss(&app);
+    tauri::async_runtime::spawn_blocking(move || -> Result<Status> {
+        let proposal = pending.proposal();
+        let Action::TypeText { text, .. } = &proposal.action else {
+            return Ok(Status::Denied);
+        };
+        let label = Native
+            .windows()?
+            .into_iter()
+            .find(|w| w.id == proposal.window)
+            .context("Target window disappeared")?
+            .title;
+        if !app
+            .dialog()
+            .message(format!(
+                "Replace the selected field in {label} with this exact text?\n\n{text}"
+            ))
+            .title("Approve one openSkydive write")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancel)
+            .blocking_show()
+        {
+            return Ok(Status::Denied);
+        }
+        if task.stopped.load(Ordering::SeqCst) {
+            return Ok(Status::Stopped);
+        }
+        let approval = pending.approve(&id, Instant::now())?;
+        let fresh = Native.apply(&approval, &observation, &task.stopped)?;
+        Ok(approval.verify(&fresh))
+    })
+    .await
+    .map_err(error)?
+    .map_err(error)
+}
+
+#[tauri::command]
+async fn reobserve(window: WebviewWindow, target: String) -> Result<usize, String> {
+    require_main(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        Native.observe(&target, false).map(|o| o.elements.len())
+    })
+    .await
+    .map_err(error)?
+    .map_err(error)
+}
+
+#[cfg(windows)]
+fn watch_escape(app: AppHandle) {
+    use std::time::Duration;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
+    std::thread::spawn(move || {
+        let mut held = false;
+        let mut first: Option<Instant> = None;
+        loop {
+            let down = unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) } < 0;
+            if down && !held {
+                if first
+                    .take()
+                    .is_some_and(|time| time.elapsed() <= Duration::from_millis(500))
+                {
+                    let handle = app.clone();
+                    let _ = app.run_on_main_thread(move || stop_current(&handle));
+                } else {
+                    first = Some(Instant::now());
+                }
+            }
+            held = down;
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    });
+}
+
+fn main() {
+    tauri::Builder::default()
+        .manage(Session::default())
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![
+            list_windows,
+            save_key,
+            stop,
+            propose,
+            approve,
+            reobserve
+        ])
+        .setup(|app| {
+            if let Some(overlay) = app.get_webview_window("overlay") {
+                overlay.set_ignore_cursor_events(true)?;
+            }
+            let icon = app
+                .default_window_icon()
+                .context("Missing desktop icon")?
+                .clone();
+            let open = tauri::menu::MenuItem::with_id(
+                app,
+                "open",
+                "Open openSkydive",
+                true,
+                None::<&str>,
+            )?;
+            let stop = tauri::menu::MenuItem::with_id(
+                app,
+                "stop",
+                "Stop current task",
+                true,
+                None::<&str>,
+            )?;
+            let quit = tauri::menu::MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let menu = tauri::menu::Menu::with_items(app, &[&open, &stop, &quit])?;
+            tauri::tray::TrayIconBuilder::new()
+                .icon(icon)
+                .menu(&menu)
+                .tooltip("openSkydive")
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "open" => {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    }
+                    "stop" => stop_current(app),
+                    "quit" => {
+                        stop_current(app);
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .build(app)?;
+            #[cfg(windows)]
+            watch_escape(app.handle().clone());
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("Could not run openSkydive");
+}

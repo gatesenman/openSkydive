@@ -1,0 +1,45 @@
+:root {
+  font: 15px/1.45 system-ui, sans-serif;
+  color: #edf6f5;
+  background: #101c23;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 720px; margin: auto; padding: 22px; }
+header, .row { display: flex; align-items: center; gap: 8px; }
+header { justify-content: space-between; margin-bottom: 20px; }
+h1 { font-size: 29px; margin: 0; }
+p { margin: 0 0 8px; }
+.eyebrow { color: #7ee0ce; font-size: 11px; font-weight: 700; letter-spacing: 0.16em; margin: 0; }
+form, section, details { background: #182a33; border: 1px solid #344a56; padding: 14px; border-radius: 10px; margin: 0 0 12px; }
+form > .row, fieldset, textarea { margin-bottom: 10px; }
+form > .row:last-child { margin-bottom: 0; }
+fieldset { border: 0; padding: 0; margin-inline: 0; }
+label, legend { display: block; font-weight: 600; margin-bottom: 4px; }
+input, button, textarea, select { font: inherit; }
+textarea, select, input:not([type=radio]):not([type=checkbox]) {
+  width: 100%; min-width: 0; padding: 7px 9px; border: 1px solid #52717b; border-radius: 6px;
+  color: inherit; background: #101c23;
+}
+textarea { resize: vertical; }
+button {
+  border: 1px solid #52717b; border-radius: 6px; background: #203741; color: inherit;
+  font-weight: 600; cursor: pointer; padding: 6px 10px; white-space: nowrap;
+}
+button:disabled { opacity: 0.52; cursor: not-allowed; }
+button.primary { background: #7ee0ce; color: #102823; border-color: #7ee0ce; }
+button.stop { background: #42252c; border-color: #8a4b55; }
+kbd { font-size: 11px; margin-left: 4px; opacity: 0.8; }
+.modes { display: flex; gap: 14px; }
+.modes label, .checkbox { display: flex; align-items: center; gap: 5px; }
+.modes input { accent-color: #7ee0ce; }
+.result { border-left: 3px solid #7ee0ce; overflow-wrap: anywhere; }
+.result p:last-child { margin-bottom: 0; }
+blockquote { margin: 5px 0 10px; padding: 6px 8px; background: #101c23; border-radius: 4px; white-space: pre-wrap; }
+summary { cursor: pointer; font-weight: 600; }
+details label { margin-top: 9px; }
+.muted { color: #b7ced0; margin-top: 8px; }
+.overlay, .overlay body, .overlay #root { background: transparent; height: 100%; overflow: hidden; }
+.outline { border: 3px solid #42ffd2; border-radius: 7px; height: 100%; overflow: hidden; }
+.outline span { display: inline-block; background: #102823; padding: 2px 7px; color: #cafff5; font-size: 12px; }
