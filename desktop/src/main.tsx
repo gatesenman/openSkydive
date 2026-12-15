@@ -1,12 +1,17 @@
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useState } from "react";
+import { MousePointer2 } from "lucide-react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { createRoot } from "react-dom/client";
 import { Workspace } from "./workspace";
 import "./style.css";
 
 const avatar = new URL("../icon.svg", import.meta.url).href;
 
-type Scene = { id: string; intent: string; rect: [number, number, number, number]; label_above: boolean };
+type Scene = {
+  id: string; intent: string; rect: [number, number, number, number];
+  path: [[number, number], [number, number], [number, number]]; label_left: boolean;
+};
 
 function Overlay() {
   const [scene, setScene] = useState<Scene>();
@@ -17,11 +22,22 @@ function Overlay() {
   }, []);
   if (!scene) return null;
   const [left, top, width, height] = scene.rect.map(value => `${value * 100}%`);
+  const [start, mid, end] = scene.path.map(point => point.map(value => `${value * 100}%`));
+  const flight = {
+    "--start-x": start[0], "--start-y": start[1],
+    "--mid-x": mid[0], "--mid-y": mid[1],
+    "--end-x": end[0], "--end-y": end[1],
+  } as CSSProperties;
   return <div className="scene" key={scene.id}>
     <div className="outline" style={{ left, top, width, height }} />
-    <div className="scene-buddy" data-above={scene.label_above} style={scene.label_above ? { top } : { top: height }}>
-      <img src={avatar} alt="" />
-      <span>{scene.intent}</span>
+    <div className="scene-flight" style={flight} onAnimationEnd={event => {
+      if (event.target === event.currentTarget) void invoke("companion_arrived", { id: scene.id }).catch(console.error);
+    }}>
+      <MousePointer2 size={18} className="scene-pointer" aria-hidden />
+      <div className="scene-buddy" data-left={scene.label_left}>
+        <img src={avatar} alt="" />
+        <span>{scene.intent}</span>
+      </div>
     </div>
   </div>;
 }

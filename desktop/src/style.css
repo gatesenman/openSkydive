@@ -172,13 +172,19 @@ button, select, textarea, input { outline: none; }
 .overlay body { padding: 0; }
 .scene { position: relative; height: 100%; }
 .outline { position: absolute; border: 2px solid #62eed0; border-radius: 7px; box-shadow: inset 0 0 8px #42ffd222; animation: appear .23s ease both; }
-.scene-buddy { position: absolute; inset-inline-start: 2px; display: flex; align-items: center; gap: 6px; max-width: calc(100% - 5px); margin-top: 4px; padding: 4px 9px 4px 4px;
+.scene-flight { position: absolute; left: var(--end-x); top: var(--end-y); animation: companion-fly .48s both; }
+.scene-pointer { display: block; color: #172d2c; fill: #6af5d4; filter: drop-shadow(0 1px 3px #08171790); transform: translate(-3px, -3px); }
+.scene-buddy { position: absolute; left: 14px; top: 12px; display: flex; align-items: center; gap: 6px; width: max-content; max-width: 172px; padding: 4px 9px 4px 4px;
   border: 1px solid #a5f5df55; border-radius: 18px; background: #182a2d; color: #e3fff9; font-size: 11px; font-weight: 630;
-  box-shadow: 0 3px 8px #08171760; animation: companion-arrive .42s cubic-bezier(.22,.82,.27,1) both; }
-.scene-buddy[data-above="true"] { transform: translateY(calc(-100% - 8px)); }
+  box-shadow: 0 3px 8px #08171760; }
+.scene-buddy[data-left="true"] { left: auto; right: 14px; }
 .scene-buddy img { width: 24px; height: 24px; flex: none; }
 .scene-buddy span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-@keyframes companion-arrive { from { opacity: 0; translate: 35px -15px; } to { opacity: 1; translate: 0 0; } }
+@keyframes companion-fly {
+  from { left: var(--start-x); top: var(--start-y); animation-timing-function: cubic-bezier(.34,.02,.52,1); }
+  48% { left: var(--mid-x); top: var(--mid-y); animation-timing-function: cubic-bezier(.2,.46,.28,1); }
+  to { left: var(--end-x); top: var(--end-y); }
+}
 @keyframes appear { from { opacity: 0; translate: 0 4px; } to { opacity: 1; translate: 0 0; } }
 @keyframes spin { to { rotate: 360deg; } }
 @keyframes breathe { 50% { opacity: .45; } }

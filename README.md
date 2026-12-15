@@ -46,3 +46,7 @@ in a disposable Notepad document. Drive runs low-risk actions automatically
 and asks inline before a risky or unfamiliar action. It stops after at most eight
 actions. The planner's completion message does not prove that an arbitrary
 action had its intended effect.
+
+Windows shortcuts: **Ctrl+Shift+Space** shows or hides the panel,
+**Ctrl+Space** holds the microphone with an OpenAI-compatible provider, and
+**Ctrl+Shift+Backspace** or **Escape twice** stops the task.

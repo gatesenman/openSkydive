@@ -16,6 +16,7 @@ use std::sync::{
 };
 use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+use tokio::sync::oneshot;
 
 #[derive(Default)]
 struct Session(Mutex<Option<Arc<Task>>>, Mutex<()>);
@@ -24,7 +25,15 @@ struct Session(Mutex<Option<Arc<Task>>>, Mutex<()>);
 struct Task {
     stopped: AtomicBool,
     cancelled: tokio::sync::Notify,
-    pending: Mutex<Option<(Pending, Observation, Flow)>>,
+    pending: Mutex<Option<PendingStep>>,
+    companion: Mutex<Option<(String, oneshot::Sender<()>)>>,
+}
+
+struct PendingStep {
+    pending: Pending,
+    observation: Observation,
+    flow: Flow,
+    arrival: oneshot::Receiver<()>,
 }
 
 impl Task {
@@ -371,33 +380,53 @@ async fn advance(
     let monitor = overlay
         .monitor_from_point(f64::from(x), f64::from(y))
         .map_err(error)?;
-    let (left, above, width, height) =
-        scene_bounds(x, y, rect.width, rect.height, monitor.as_ref());
-    overlay
-        .set_position(PhysicalPosition::new(x, y - above as i32))
-        .map_err(error)?;
-    overlay
-        .set_size(PhysicalSize::new(width, height))
-        .map_err(error)?;
+    let panel = app
+        .get_webview_window("main")
+        .ok_or("Panel is unavailable")?;
+    let panel_position = panel.outer_position().map_err(error)?;
+    let panel_size = panel.outer_size().map_err(error)?;
+    let scale = monitor.as_ref().map_or(1.0, tauri::Monitor::scale_factor);
+    let work_right = monitor.as_ref().map(|monitor| {
+        let area = monitor.work_area();
+        f64::from(area.position.x) + f64::from(area.size.width)
+    });
+    let geometry = flight_geometry(
+        [x.into(), y.into(), rect.width.into(), rect.height.into()],
+        [
+            panel_position.x.into(),
+            panel_position.y.into(),
+            panel_size.width.into(),
+            panel_size.height.into(),
+        ],
+        scale,
+        work_right,
+    );
+    overlay.set_position(geometry.position).map_err(error)?;
+    overlay.set_size(geometry.size).map_err(error)?;
+    let executable =
+        proposal.mode.accepts_input() && !matches!(proposal.action, Action::Highlight { .. });
+    let (arrived, arrival) = oneshot::channel();
+    *task.companion.lock().unwrap() = executable.then(|| (proposal.id.clone(), arrived));
     app.emit_to(
         "overlay",
         "highlight",
         SceneHighlight {
             id: &proposal.id,
             intent: proposal.action.intent(),
-            rect: [
-                0.0,
-                f64::from(above) / f64::from(height),
-                f64::from(rect.width.max(1)) / f64::from(width),
-                f64::from(rect.height.max(1)) / f64::from(height),
-            ],
-            label_above: left,
+            rect: geometry.rect,
+            path: geometry.path,
+            label_left: geometry.label_left,
         },
     )
     .map_err(error)?;
     overlay.show().map_err(error)?;
-    if proposal.mode.accepts_input() && !matches!(proposal.action, Action::Highlight { .. }) {
-        *task.pending.lock().unwrap() = Some((pending, observation, flow));
+    if executable {
+        *task.pending.lock().unwrap() = Some(PendingStep {
+            pending,
+            observation,
+            flow,
+            arrival,
+        });
     }
     let mut presented = PresentedUpdate::new(Update {
         proposal: Some(proposal),
@@ -415,46 +444,87 @@ struct SceneHighlight<'a> {
     id: &'a str,
     intent: &'a str,
     rect: [f64; 4],
-    label_above: bool,
+    path: [[f64; 2]; 3],
+    label_left: bool,
 }
 
-fn scene_bounds(
-    x: i32,
-    y: i32,
-    width: u32,
-    height: u32,
-    monitor: Option<&tauri::Monitor>,
-) -> (bool, u32, u32, u32) {
-    let scale = monitor.map_or(1.0, tauri::Monitor::scale_factor);
-    let label = (58.0 * scale).round() as u32;
-    let (top, right) = monitor.map_or((y, i64::from(x) + 300), |m| {
-        let area = m.work_area();
-        (
-            area.position.y,
-            i64::from(area.position.x) + i64::from(area.size.width),
-        )
-    });
-    let above = if i64::from(y) - i64::from(top) >= i64::from(label) {
-        label
-    } else {
-        0
+struct FlightGeometry {
+    position: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
+    rect: [f64; 4],
+    path: [[f64; 2]; 3],
+    label_left: bool,
+}
+
+fn flight_geometry(
+    [x, y, width, height]: [f64; 4],
+    [px, py, pw, ph]: [f64; 4],
+    scale: f64,
+    work_right: Option<f64>,
+) -> FlightGeometry {
+    let end = [x + width / 2.0, y + height / 2.0];
+    let start = [
+        if end[0] <= px + pw / 2.0 { px } else { px + pw },
+        py + (28.0 * scale).min(ph / 2.0),
+    ];
+    let mid = [
+        (start[0] + end[0]) / 2.0,
+        (start[1] + end[1]) / 2.0 - 32.0 * scale,
+    ];
+    let label = 194.0 * scale;
+    let label_left = work_right.is_some_and(|right| end[0] + label > right);
+    let left = x.min(start[0]).min(end[0]).floor() - label;
+    let top = (y.min(start[1]).min(end[1]).min(mid[1]) - 12.0 * scale).floor();
+    let right = (x + width).max(start[0]).max(end[0]).ceil() + label;
+    let bottom = ((y + height).max(start[1]).max(end[1]) + 42.0 * scale).ceil();
+    let position = PhysicalPosition::new(left as i32, top as i32);
+    let size = PhysicalSize::new(
+        (right - f64::from(position.x)).ceil() as u32,
+        (bottom - top) as u32,
+    );
+    let fractions = |[x, y]: [f64; 2]| {
+        [
+            (x - f64::from(position.x)) / f64::from(size.width),
+            (y - top) / f64::from(size.height),
+        ]
     };
-    let available = (right - i64::from(x)).max(0) as u32;
-    let scene_width = width
-        .max(1)
-        .max(available.min((240.0 * scale).round() as u32));
-    (
-        above > 0,
-        above,
-        scene_width,
-        height.max(1).saturating_add(label),
-    )
+    let offset = fractions([x, y]);
+    FlightGeometry {
+        position,
+        size,
+        rect: [
+            offset[0],
+            offset[1],
+            width / f64::from(size.width),
+            height / f64::from(size.height),
+        ],
+        path: [fractions(start), fractions(mid), fractions(end)],
+        label_left,
+    }
 }
 
-fn take_pending(task: &Task, id: &str) -> Result<(Pending, Observation, Flow), String> {
+#[tauri::command]
+fn companion_arrived(window: WebviewWindow, app: AppHandle, id: String) {
+    if window.label() != "overlay" {
+        return;
+    }
+    if let Some(task) = app.state::<Session>().0.lock().unwrap().as_ref() {
+        let mut companion = task.companion.lock().unwrap();
+        if companion
+            .as_ref()
+            .is_some_and(|(current, _)| current == &id)
+        {
+            if let Some((_, arrived)) = companion.take() {
+                let _ = arrived.send(());
+            }
+        }
+    }
+}
+
+fn take_pending(task: &Task, id: &str) -> Result<PendingStep, String> {
     let mut pending = task.pending.lock().unwrap();
     match pending.as_ref() {
-        Some((p, _, _)) if p.proposal().id == id => Ok(pending.take().unwrap()),
+        Some(step) if step.pending.proposal().id == id => Ok(pending.take().unwrap()),
         Some(_) => Err("This approval is no longer current".into()),
         None => Err("No pending approval".into()),
     }
@@ -470,7 +540,9 @@ fn reject(window: WebviewWindow, app: AppHandle, id: String) -> Result<(), Strin
         .unwrap()
         .clone()
         .ok_or("No pending task")?;
-    let (pending, _, mut flow) = take_pending(&task, &id)?;
+    let PendingStep {
+        pending, mut flow, ..
+    } = take_pending(&task, &id)?;
     flow.run.deny(pending).map_err(error)?;
     dismiss(&app);
     Ok(())
@@ -508,7 +580,23 @@ async fn execute_step(
         .unwrap()
         .clone()
         .ok_or("No pending task")?;
-    let (pending, observation, mut flow) = take_pending(&task, &id)?;
+    let PendingStep {
+        pending,
+        observation,
+        mut flow,
+        arrival,
+    } = take_pending(&task, &id)?;
+    let arrived = task
+        .until_cancelled(tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            arrival,
+        ))
+        .await;
+    if let Some(result) = arrived {
+        result
+            .map_err(|_| "Companion cursor did not reach the target")?
+            .map_err(error)?;
+    }
     if task.stopped.load(Ordering::SeqCst) {
         return Ok(PresentedUpdate::new(Update {
             proposal: None,
@@ -599,23 +687,46 @@ async fn reobserve(window: WebviewWindow, target: String) -> Result<usize, Strin
 }
 
 #[cfg(windows)]
-fn watch_escape(app: AppHandle) {
+fn watch_shortcuts(app: AppHandle) {
     use std::time::Duration;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_SHIFT, VK_SPACE,
+        GetAsyncKeyState, VK_BACK, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_SHIFT, VK_SPACE,
     };
     std::thread::spawn(move || {
         let mut held = false;
         let mut talking = false;
+        let mut summon_held = false;
+        let mut stop_held = false;
         let mut first: Option<Instant> = None;
         loop {
             let key_down = |key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| unsafe {
                 GetAsyncKeyState(i32::from(key.0)) < 0
             };
-            let push = key_down(VK_CONTROL)
-                && key_down(VK_SPACE)
-                && !key_down(VK_SHIFT)
-                && !key_down(VK_MENU);
+            let ctrl = key_down(VK_CONTROL) && !key_down(VK_MENU);
+            let shift = key_down(VK_SHIFT);
+            let space = key_down(VK_SPACE);
+            let push = ctrl && space && !shift;
+            let summon = ctrl && shift && space;
+            let stop = ctrl && shift && key_down(VK_BACK);
+            if summon && !summon_held {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if let Some(panel) = handle.get_webview_window("main") {
+                        if panel.is_visible().unwrap_or(false) {
+                            let _ = panel.hide();
+                        } else {
+                            let _ = panel.show();
+                            let _ = panel.set_focus();
+                        }
+                    }
+                });
+            }
+            if stop && !stop_held {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || stop_current(&handle));
+            }
+            summon_held = summon;
+            stop_held = stop;
             if talking != push {
                 talking = push;
                 let _ = app.emit_to("main", "voice-hotkey", push);
@@ -651,6 +762,7 @@ fn main() {
             propose,
             approve,
             execute_automatic,
+            companion_arrived,
             voice::voice_start,
             voice::voice_finish,
             voice::speak_reply,
@@ -704,7 +816,7 @@ fn main() {
                 })
                 .build(app)?;
             #[cfg(windows)]
-            watch_escape(app.handle().clone());
+            watch_shortcuts(app.handle().clone());
             Ok(())
         })
         .run(tauri::generate_context!())
@@ -713,6 +825,27 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn companion_path_starts_at_panel_edge_and_ends_at_target_center() {
+        let flight = flight_geometry(
+            [-85.0, 110.0, 50.0, 20.0],
+            [300.0, 94.0, 400.0, 640.0],
+            1.25,
+            Some(20.0),
+        );
+        let point = |[x, y]: [f64; 2]| {
+            [
+                f64::from(flight.position.x) + x * f64::from(flight.size.width),
+                f64::from(flight.position.y) + y * f64::from(flight.size.height),
+            ]
+        };
+        let [start, middle, end] = flight.path.map(point);
+        assert!((start[0] - 300.0).abs() < 0.001 && (start[1] - 129.0).abs() < 0.001);
+        assert!((end[0] + 60.0).abs() < 0.001 && (end[1] - 120.0).abs() < 0.001);
+        assert!(middle[1] < start[1].min(end[1]));
+        assert!(flight.label_left);
+    }
+
     use super::*;
 
     #[tokio::test]

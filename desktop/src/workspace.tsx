@@ -145,6 +145,14 @@ export function Workspace() {
     catch (error) { setNotice(String(error)); }
   }
 
+  const mic = settings.provider === "open_ai" ? <button type="button" className="icon-button tool-button"
+    aria-label="Hold to talk" aria-pressed={!!voice.state} title="Hold to talk · Ctrl+Space on Windows" disabled={!selected}
+    onPointerDown={event => { if (event.button === 0) { event.currentTarget.setPointerCapture(event.pointerId); voice.start(); } }}
+    onPointerUp={voice.finish} onPointerCancel={voice.finish} onLostPointerCapture={voice.finish}
+    onKeyDown={event => { if (event.key === " " && !event.repeat) { event.preventDefault(); voice.start(); } }}
+    onKeyUp={event => { if (event.key === " ") { event.preventDefault(); voice.finish(); } }}
+  ><Mic size={16} /></button> : null;
+
   return (
     <div className={floating.collapsed ? "mini-wrap" : "shell"} data-theme={theme}>
       {floating.collapsed ? <section className="mini-pill" aria-label="openSkydive mini mode" onPointerDown={event => {
@@ -155,6 +163,7 @@ export function Workspace() {
           <strong>{status}</strong>
           <span>{selected?.title ?? "openSkydive"}</span>
         </div>
+        {mic}
         <button type="button" className="icon-button" title="Stop or clear the highlight" aria-label="Stop task" onClick={() => void stop()}><Square size={13} fill="currentColor" /></button>
         <button type="button" className="icon-button" title="Open full chat" aria-label="Expand from mini mode" disabled={floating.moving} onClick={() => void floating.toggle()}><Maximize2 size={14} /></button>
       </section> : <>
@@ -212,13 +221,7 @@ export function Workspace() {
                 }}>{label}</button>)}
               </div>
               <div className="flex items-center gap-2">
-                {settings.provider === "open_ai" && <button type="button" className="icon-button tool-button"
-                  aria-label="Hold to talk" aria-pressed={!!voice.state} title="Hold to talk · Ctrl+Space on Windows" disabled={!selected}
-                  onPointerDown={event => { if (event.button === 0) { event.currentTarget.setPointerCapture(event.pointerId); voice.start(); } }}
-                  onPointerUp={voice.finish} onPointerCancel={voice.finish} onLostPointerCapture={voice.finish}
-                  onKeyDown={event => { if (event.key === " " && !event.repeat) { event.preventDefault(); voice.start(); } }}
-                  onKeyUp={event => { if (event.key === " ") { event.preventDefault(); voice.finish(); } }}
-                ><Mic size={16} /></button>}
+                {mic}
                 {locked ? <>
                   {!!draft.trim() && <button className="button secondary redirect-button" type="submit">Redirect</button>}
                   <button className="send-button stop-button" type="button" aria-label="Stop task" title="Stop task · Esc twice" onClick={() => void stop()}><Square size={15} fill="currentColor" /></button>
@@ -238,7 +241,7 @@ export function Workspace() {
               {perception.enabled && <span> · Stop</span>}
             </button>
           </div>
-          <div className="composer-hint"><span>{mode === "background" ? "Accessibility only. Every action asks first." : mode === "drive" ? "Risky actions ask first." : "Preview only. No input."}</span><button type="button" onClick={() => void stop()} title="Stop or clear the highlight"><kbd>Esc</kbd> ×2 to stop</button></div>
+          <div className="composer-hint"><span>{mode === "background" ? "Accessibility only. Every action asks first." : mode === "drive" ? "Risky actions ask first." : "Preview only. No input."}</span><button type="button" onClick={() => void stop()} title="Stop or clear the highlight · Ctrl+Shift+Backspace on Windows"><kbd>Esc</kbd> ×2 to stop</button></div>
         </footer>
         {settingsOpen && <SettingsDialog settings={settings} setSettings={setSettings} theme={theme} setTheme={setTheme} close={() => setSettingsOpen(false)} />}
       </>}
