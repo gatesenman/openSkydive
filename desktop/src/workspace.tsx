@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowUp, ChevronDown, CircleAlert, Eye, GripHorizontal, Minus, Monitor, RefreshCw, ScanLine, Settings2, Square } from "lucide-react";
+import { ArrowUp, ChevronDown, CircleAlert, Eye, GripHorizontal, Maximize2, Minus, Monitor, RefreshCw, ScanLine, Settings2, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Conversation, Welcome } from "./conversation";
 import { useFloatingWindow } from "./floating";
@@ -32,6 +32,7 @@ export function Workspace() {
   const perception = usePerception(target, setNotice);
   const selected = windows.find(window => window.id === target);
   const locked = !!active;
+  const status = busy ? "Working" : locked ? "Review step" : perception.frame ? "Watching" : perception.enabled ? "Starting preview" : "Ready";
 
   async function refresh() {
     try {
@@ -131,21 +132,27 @@ export function Workspace() {
   }
 
   return (
-    <div className={floating.collapsed ? "bubble-wrap" : "shell"} data-theme={theme}>
-      {floating.collapsed ? <button type="button" className="bubble" aria-label={perception.enabled ? "Restore openSkydive (watching)" : "Restore openSkydive"} disabled={floating.moving} onClick={() => void floating.toggle()}>
-        <img src={avatar} alt="" /><span className={locked || perception.enabled ? "pulse" : ""} />
-      </button> : <>
+    <div className={floating.collapsed ? "mini-wrap" : "shell"} data-theme={theme}>
+      {floating.collapsed ? <section className="mini-pill" aria-label="openSkydive mini mode">
+        <img src={avatar} alt="" />
+        <div className="mini-caption" role="status">
+          <strong>{status}</strong>
+          <span>{selected?.title ?? "openSkydive"}</span>
+        </div>
+        <button type="button" className="icon-button" title="Stop or clear the highlight" aria-label="Stop task" onClick={() => void stop()}><Square size={13} fill="currentColor" /></button>
+        <button type="button" className="icon-button" title="Open full chat" aria-label="Expand from mini mode" disabled={floating.moving} onClick={() => void floating.toggle()}><Maximize2 size={14} /></button>
+      </section> : <>
         <header className="drag-strip" onPointerDown={event => {
           if (event.button === 0 && !(event.target as HTMLElement).closest("button")) floating.drag();
         }}>
           <img src={avatar} alt="" /><strong>openSkydive</strong>
           <span className="drag-handle"><GripHorizontal size={18} /></span>
-          <span className="live-dot" title={locked ? "Working" : "Ready"} data-busy={locked} />
+          <span className="session-status" title={status}><span className="live-dot" data-busy={busy} />{status}</span>
           <button type="button" className="icon-button" aria-label="Settings" disabled={locked} onClick={() => setSettingsOpen(true)}><Settings2 size={17} /></button>
-          <button type="button" className="icon-button" aria-label="Collapse to bubble" disabled={floating.moving} onClick={() => void floating.toggle()}><Minus size={17} /></button>
+          <button type="button" className="icon-button" aria-label="Switch to mini mode" title="Mini mode" disabled={floating.moving} onClick={() => void floating.toggle()}><Minus size={17} /></button>
         </header>
         <main className="chat" ref={chat}>
-          {!turns.length ? <Welcome suggest={request => { setDraft(request); textarea.current?.focus(); }} /> :
+          {!turns.length ? <Welcome target={selected?.title} demo={settings.provider === "demo"} suggest={request => { setDraft(request); textarea.current?.focus(); }} /> :
             turns.map(turn => <Conversation key={turn.id} turn={turn} busy={busy && active === turn.id} active={active === turn.id} decide={decide} />)}
         </main>
         <footer className="composer-wrap">

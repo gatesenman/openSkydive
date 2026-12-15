@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 
 const positionKey = "openSkydive.position";
 const chat = { width: 408, height: 640 };
-const bubble = 72;
+const mini = { width: 224, height: 58 };
 
 function readPosition(): { x: number; y: number } | null {
   try {
@@ -52,10 +52,10 @@ export function useFloatingWindow() {
     setMoving(true);
     try {
       const [position, scale] = await Promise.all([api.outerPosition(), api.scaleFactor()]);
-      const shift = Math.round((chat.width - bubble) * scale);
+      const shift = Math.round((chat.width - mini.width) * scale);
       if (!collapsed) {
         shrinking.current = true;
-        await api.setSize(new LogicalSize(bubble, bubble));
+        await api.setSize(new LogicalSize(mini.width, mini.height));
         await api.setPosition(new PhysicalPosition(position.x + shift, position.y));
       } else {
         const monitors = await availableMonitors();

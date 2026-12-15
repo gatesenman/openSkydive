@@ -8,7 +8,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 button, select, textarea, input { outline: none; }
 :is(button, select, textarea, input):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-.shell, .bubble-wrap {
+.shell, .mini-wrap {
   color-scheme: dark;
   --text: #f4f0fb; --muted: #aca6bb; --subtle: #8a819d; --accent: #c9b7ff;
   --line: #ffffff1b; --surface: #ffffff09; --raised: #ffffff10; --over: #ffffff17;
@@ -27,7 +27,8 @@ button, select, textarea, input { outline: none; }
 .shell {
   position: relative; isolation: isolate; height: 100%; display: flex; flex-direction: column;
   border: 1px solid var(--line); border-radius: 23px; overflow: hidden;
-  background: radial-gradient(ellipse at 12% 0%, color-mix(in srgb, var(--accent), transparent 87%), transparent 52%),
+  background: radial-gradient(ellipse at 10% 0%, color-mix(in srgb, var(--accent), transparent 82%), transparent 53%),
+    radial-gradient(ellipse at 98% 95%, color-mix(in srgb, var(--good), transparent 92%), transparent 53%),
     color-mix(in srgb, var(--base), transparent 7%);
   box-shadow: 0 5px 14px #130c2a53, inset 0 1px 0 #ffffff19;
   backdrop-filter: blur(25px);
@@ -37,7 +38,8 @@ button, select, textarea, input { outline: none; }
 .drag-strip strong { font-size: 13px; letter-spacing: -.015em; }
 .drag-handle { color: var(--subtle); flex: 1; display: flex; justify-content: center; cursor: grab; }
 .live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--good); box-shadow: 0 0 9px color-mix(in srgb, var(--good), transparent 50%); margin-right: 4px; }
-.live-dot[data-busy="true"], .pulse { animation: breathe 1.6s ease-in-out infinite; }
+.live-dot[data-busy="true"] { animation: breathe 1.6s ease-in-out infinite; }
+.session-status { display: flex; align-items: center; color: var(--muted); font-size: 10px; font-weight: 620; white-space: nowrap; }
 .watch-control { display: flex; align-items: center; gap: 6px; margin: 5px 0; }
 .watch-control img { width: 32px; height: 19px; object-fit: contain; border-radius: 3px; background: var(--raised); }
 .watch-control button { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); }
@@ -50,7 +52,7 @@ button, select, textarea, input { outline: none; }
 .welcome-mark { display: grid; place-items: center; width: 70px; height: 70px; margin: 0 auto 16px; border-radius: 23px;
   background: radial-gradient(ellipse at center, color-mix(in srgb, var(--accent), transparent 66%), transparent 73%); }
 .welcome-mark img { width: 64px; filter: drop-shadow(0 6px 12px #8c69d95d); }
-.welcome-label { font-size: 9px; letter-spacing: .19em; font-weight: 800; color: var(--accent); }
+.welcome-label { font-size: 9px; letter-spacing: .15em; font-weight: 800; color: var(--accent); text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .welcome h1 { font-size: 25px; line-height: 1.19; font-weight: 690; letter-spacing: -.055em; margin-top: 7px; }
 .welcome p { color: var(--muted); line-height: 1.55; margin: 9px auto 18px; font-size: 12px; }
 .suggestions { display: grid; grid-template-columns: 1fr; gap: 6px; max-width: 283px; margin: auto; }
@@ -127,12 +129,17 @@ button, select, textarea, input { outline: none; }
 .notice > svg { flex-shrink: 0; }
 .redirect-button { min-height: 23px; }
 
-.bubble-wrap { height: 100%; display: grid; place-items: center; }
-.bubble { width: 58px; height: 58px; position: relative; display: grid; place-items: center; border-radius: 20px;
-  box-shadow: 0 4px 10px #2514487a; transition: transform .18s; animation: appear .25s ease both; }
-.bubble:hover { transform: scale(1.055); }
-.bubble img { width: 57px; }
-.bubble > span { position: absolute; right: 2px; bottom: 3px; background: var(--good); border: 2px solid #231b35; width: 10px; height: 10px; border-radius: 50%; }
+.mini-wrap { display: grid; height: 100%; align-items: center; }
+.mini-pill { display: flex; align-items: center; gap: 4px; min-width: 0; height: 43px; padding: 4px 5px;
+  border: 1px solid var(--line); border-radius: 22px;
+  background: linear-gradient(110deg, color-mix(in srgb, var(--base), var(--accent) 13%), var(--base) 65%);
+  box-shadow: 0 4px 9px #160e3e60, inset 0 1px 0 #ffffff24; animation: appear .22s ease both; }
+.mini-pill > img { width: 33px; height: 33px; }
+.mini-pill .icon-button { border-radius: 50%; }
+.mini-caption { flex: 1; min-width: 0; margin-left: 2px; }
+.mini-caption strong, .mini-caption span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mini-caption strong { color: var(--good); font-size: 11px; }
+.mini-caption span { color: var(--muted); font-size: 9px; }
 .settings-dialog { inset: auto 0 0; margin: auto auto 0; width: calc(100% - 12px); max-height: calc(100% - 14px); border-radius: 19px 19px 15px 15px; color: var(--text);
   border: 1px solid var(--line); background: var(--panel); box-shadow: 0 7px 25px #150c3170; padding: 0; overflow: hidden; animation: appear .2s ease both; }
 .settings-dialog::backdrop { background: #1510218a; backdrop-filter: blur(3px); }
@@ -163,8 +170,15 @@ button, select, textarea, input { outline: none; }
 
 .overlay, .overlay body, .overlay #root { background: transparent; height: 100%; overflow: hidden; }
 .overlay body { padding: 0; }
-.outline { border: 3px solid #42ffd2; border-radius: 7px; height: 100%; overflow: hidden; }
-.outline span { display: inline-block; background: #102823; padding: 2px 7px; color: #cafff5; font-size: 12px; }
+.scene { position: relative; height: 100%; }
+.outline { position: absolute; border: 2px solid #62eed0; border-radius: 7px; box-shadow: inset 0 0 8px #42ffd222; animation: appear .23s ease both; }
+.scene-buddy { position: absolute; inset-inline-start: 2px; display: flex; align-items: center; gap: 6px; max-width: calc(100% - 5px); margin-top: 4px; padding: 4px 9px 4px 4px;
+  border: 1px solid #a5f5df55; border-radius: 18px; background: #182a2d; color: #e3fff9; font-size: 11px; font-weight: 630;
+  box-shadow: 0 3px 8px #08171760; animation: companion-arrive .42s cubic-bezier(.22,.82,.27,1) both; }
+.scene-buddy[data-above="true"] { transform: translateY(calc(-100% - 8px)); }
+.scene-buddy img { width: 24px; height: 24px; flex: none; }
+.scene-buddy span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@keyframes companion-arrive { from { opacity: 0; translate: 35px -15px; } to { opacity: 1; translate: 0 0; } }
 @keyframes appear { from { opacity: 0; translate: 0 4px; } to { opacity: 1; translate: 0 0; } }
 @keyframes spin { to { rotate: 360deg; } }
 @keyframes breathe { 50% { opacity: .45; } }

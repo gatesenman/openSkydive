@@ -18,15 +18,19 @@ const badges = {
   error: ["Error", CircleAlert],
 } as const;
 
-export function Welcome({ suggest }: { suggest: (request: string) => void }) {
+export function Welcome({ target, demo, suggest }: {
+  target?: string; demo: boolean; suggest: (request: string) => void;
+}) {
+  const scene = !target || !demo ? undefined : /calculator/i.test(target) ? "calculator" : /notepad/i.test(target) ? "editor" : undefined;
+  const prompts = !demo ? [] : scene === "calculator" ? suggestions.slice(2) : scene === "editor" ? suggestions.slice(0, 2) : suggestions;
   return (
     <div className="welcome">
       <div className="welcome-mark" aria-hidden="true"><img src={avatar} alt="" /></div>
-      <div className="welcome-label">YOUR DESKTOP COPILOT</div>
-      <h1>What are we working on?</h1>
-      <p>Choose a window, describe a task, and follow along.<br />Every Drive action stays under your control.</p>
+      <div className="welcome-label" title={target}>{target ?? "YOUR DESKTOP COPILOT"}</div>
+      <h1>{scene === "calculator" ? "Let’s run the numbers." : scene === "editor" ? "Let’s work on your draft." : "What are we working on?"}</h1>
+      <p>{target ? "Ask for direction, a preview, or help acting in this window." : "Choose a window, describe a task, and follow along."}<br />Every Drive action stays under your control.</p>
       <div className="suggestions">
-        {suggestions.map(({ icon: Icon, title, detail, request }) =>
+        {prompts.map(({ icon: Icon, title, detail, request }) =>
           <button type="button" className="suggestion" key={request} onClick={() => suggest(request)}>
             <Icon size={16} className="accent" /><ArrowUpRight size={13} className="suggestion-arrow" />
             <strong>{title}</strong><span>{detail}</span>

@@ -4,14 +4,26 @@ import { createRoot } from "react-dom/client";
 import { Workspace } from "./workspace";
 import "./style.css";
 
+const avatar = new URL("../icon.svg", import.meta.url).href;
+
+type Scene = { id: string; intent: string; rect: [number, number, number, number]; label_above: boolean };
+
 function Overlay() {
-  const [intent, setIntent] = useState("");
+  const [scene, setScene] = useState<Scene>();
   useEffect(() => {
     document.documentElement.classList.add("overlay");
-    const subscription = listen<string>("highlight", event => setIntent(event.payload));
+    const subscription = listen<Scene>("highlight", event => setScene(event.payload));
     return () => { void subscription.then(unlisten => unlisten()); };
   }, []);
-  return <div className="outline">{intent && <span>{intent}</span>}</div>;
+  if (!scene) return null;
+  const [left, top, width, height] = scene.rect.map(value => `${value * 100}%`);
+  return <div className="scene" key={scene.id}>
+    <div className="outline" style={{ left, top, width, height }} />
+    <div className="scene-buddy" data-above={scene.label_above} style={scene.label_above ? { top } : { top: height }}>
+      <img src={avatar} alt="" />
+      <span>{scene.intent}</span>
+    </div>
+  </div>;
 }
 
 createRoot(document.getElementById("root")!).render(

@@ -369,14 +369,33 @@ async fn advance(
         .get_webview_window("overlay")
         .ok_or("Highlight window is unavailable")?;
     overlay.set_ignore_cursor_events(true).map_err(error)?;
+    let monitor = overlay
+        .monitor_from_point(f64::from(x), f64::from(y))
+        .map_err(error)?;
+    let (left, above, width, height) =
+        scene_bounds(x, y, rect.width, rect.height, monitor.as_ref());
     overlay
-        .set_position(PhysicalPosition::new(x, y))
+        .set_position(PhysicalPosition::new(x, y - above as i32))
         .map_err(error)?;
     overlay
-        .set_size(PhysicalSize::new(rect.width, rect.height))
+        .set_size(PhysicalSize::new(width, height))
         .map_err(error)?;
-    let intent = proposal.action.intent();
-    app.emit_to("overlay", "highlight", intent).map_err(error)?;
+    app.emit_to(
+        "overlay",
+        "highlight",
+        SceneHighlight {
+            id: &proposal.id,
+            intent: proposal.action.intent(),
+            rect: [
+                0.0,
+                f64::from(above) / f64::from(height),
+                f64::from(rect.width.max(1)) / f64::from(width),
+                f64::from(rect.height.max(1)) / f64::from(height),
+            ],
+            label_above: left,
+        },
+    )
+    .map_err(error)?;
     overlay.show().map_err(error)?;
     if proposal.needs_approval {
         *task.pending.lock().unwrap() = Some((pending, observation, flow));
@@ -390,6 +409,47 @@ async fn advance(
     presented.element_label = element_label;
     presented.thumbnail = thumbnail;
     Ok(presented)
+}
+
+#[derive(Clone, Serialize)]
+struct SceneHighlight<'a> {
+    id: &'a str,
+    intent: &'a str,
+    rect: [f64; 4],
+    label_above: bool,
+}
+
+fn scene_bounds(
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    monitor: Option<&tauri::Monitor>,
+) -> (bool, u32, u32, u32) {
+    let scale = monitor.map_or(1.0, tauri::Monitor::scale_factor);
+    let label = (58.0 * scale).round() as u32;
+    let (top, right) = monitor.map_or((y, i64::from(x) + 300), |m| {
+        let area = m.work_area();
+        (
+            area.position.y,
+            i64::from(area.position.x) + i64::from(area.size.width),
+        )
+    });
+    let above = if i64::from(y) - i64::from(top) >= i64::from(label) {
+        label
+    } else {
+        0
+    };
+    let available = (right - i64::from(x)).max(0) as u32;
+    let scene_width = width
+        .max(1)
+        .max(available.min((240.0 * scale).round() as u32));
+    (
+        above > 0,
+        above,
+        scene_width,
+        height.max(1).saturating_add(label),
+    )
 }
 
 fn take_pending(task: &Task, id: &str) -> Result<(Pending, Observation, Flow), String> {
