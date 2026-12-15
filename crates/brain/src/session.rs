@@ -56,18 +56,18 @@ impl Run {
         if self.completed() >= MAX_STEPS {
             return Ok(Step::Finished(Status::StepLimit, None));
         }
-        let action = decide(&self.request, observation, planner, &self.history).await?;
+        let candidate = decide(&self.request, observation, planner, &self.history).await?;
         if stopped.load(Ordering::SeqCst) {
             return Ok(Step::Finished(Status::Stopped, None));
         }
-        if let Action::Done { intent } = action {
+        if let Action::Done { intent } = candidate.action {
             ensure!(
                 !intent.trim().is_empty() && intent.chars().count() <= 500,
                 "Invalid completion summary"
             );
             return Ok(Step::Finished(Status::Done, Some(intent)));
         }
-        let pending = prepare(self.request.mode, observation, action, Instant::now())?;
+        let pending = prepare_candidate(self.request.mode, observation, candidate, Instant::now())?;
         if executable(pending.proposal()) {
             self.awaiting = Some(pending.proposal().clone());
         }

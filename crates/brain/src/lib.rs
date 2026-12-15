@@ -1,5 +1,5 @@
 mod planner;
-pub use planner::{Demo, HttpPlanner, Planner, Vendor};
+pub use planner::{Candidate, Demo, HttpPlanner, Planner, Vendor};
 mod session;
 pub use session::{MAX_STEPS, Receipt, Run, Step};
 
@@ -95,8 +95,8 @@ pub async fn plan(
     observation: &Observation,
     provider: &dyn Planner,
 ) -> Result<Pending> {
-    let action = decide(&request, observation, provider, &[]).await?;
-    prepare(request.mode, observation, action, Instant::now())
+    let candidate = decide(&request, observation, provider, &[]).await?;
+    prepare_candidate(request.mode, observation, candidate, Instant::now())
 }
 
 async fn decide(
@@ -104,36 +104,91 @@ async fn decide(
     observation: &Observation,
     provider: &dyn Planner,
     history: &[crate::session::Receipt],
-) -> Result<Action> {
+) -> Result<Candidate> {
+    let decision = heuristic_decision(request, observation, None);
     ensure!(
-        !request.window.is_empty()
-            && request.window == observation.window
-            && !observation.snapshot.is_empty(),
+        decision.for_me && !decision.stale,
         "Observation does not match the selected window"
     );
     ensure!(
         !request.request.trim().is_empty() && request.request.chars().count() <= 2000,
         "Enter a request of 1–2000 characters"
     );
-    if history.is_empty()
-        && let Some(action) = instant(&request.request, observation)?
-    {
-        return Ok(action);
+    let mut candidate = if let Some(action) = instant(&request.request, observation)? {
+        Candidate::local(if history.is_empty() {
+            action
+        } else {
+            Action::Done {
+                intent: "Local command complete.".into(),
+            }
+        })
+    } else {
+        provider.candidate(request, observation, history).await?
+    };
+    let mut local = heuristic_decision(request, observation, Some(&candidate.action));
+    if let Some(decision) = candidate.decision {
+        ensure!(
+            decision.for_me,
+            "The request does not apply to the selected window"
+        );
+        ensure!(!decision.stale, "The observation needs to be refreshed");
+        ensure!(
+            decision.done == local.done,
+            "Provider decision contradicts its action"
+        );
+        local.risky |= decision.risky;
     }
-    provider.next(request, observation, history).await
+    if local.stale
+        && let Some(id) = candidate.action.element()
+    {
+        unique_element(observation, id)?;
+    }
+    candidate.decision = Some(local);
+    Ok(candidate)
 }
 
 fn instant(request: &str, observation: &Observation) -> Result<Option<Action>> {
-    if request.trim().eq_ignore_ascii_case("show editor") {
-        let element = editor(observation)?;
-        return Ok(Some(Action::Highlight {
+    Ok(match request.trim().to_ascii_lowercase().as_str() {
+        "show editor" => Some(Action::Highlight {
             target: Target::Element {
-                id: element.id.clone(),
+                id: editor(observation)?.id.clone(),
             },
             intent: "Use this editable field.".into(),
-        }));
-    }
-    Ok(None)
+        }),
+        "show window" => Some(Action::Highlight {
+            target: Target::Visual {
+                rect: Rect {
+                    x: 0,
+                    y: 0,
+                    width: observation.width,
+                    height: observation.height,
+                },
+            },
+            intent: "This is the selected window.".into(),
+        }),
+        "focus window" => Some(Action::FocusWindow {
+            intent: String::new(),
+        }),
+        "select all" => Some(Action::KeyChord {
+            element: editor(observation)?.id.clone(),
+            chord: Chord {
+                ctrl: true,
+                alt: false,
+                shift: false,
+                key: "a".into(),
+            },
+            intent: String::new(),
+        }),
+        "launch calculator" => Some(Action::LaunchApp {
+            app: LocalApp::Calculator,
+            intent: String::new(),
+        }),
+        "launch notepad" => Some(Action::LaunchApp {
+            app: LocalApp::Notepad,
+            intent: String::new(),
+        }),
+        _ => None,
+    })
 }
 
 fn editor(observation: &Observation) -> Result<&Element> {
@@ -284,6 +339,44 @@ fn prepare(
         },
         expires: now + APPROVAL_LIFETIME,
     })
+}
+
+fn prepare_candidate(
+    mode: Mode,
+    observation: &Observation,
+    candidate: Candidate,
+    now: Instant,
+) -> Result<Pending> {
+    let mut pending = prepare(mode, observation, candidate.action, now)?;
+    if executable(pending.proposal()) && candidate.decision.is_some_and(|decision| decision.risky) {
+        pending.proposal.needs_approval = true;
+    }
+    Ok(pending)
+}
+
+fn heuristic_decision(
+    request: &Request,
+    observation: &Observation,
+    action: Option<&Action>,
+) -> Decision {
+    Decision {
+        for_me: !request.window.is_empty() && request.window == observation.window,
+        done: matches!(action, Some(Action::Done { .. })),
+        risky: action.is_some_and(|action| {
+            !matches!(action, Action::Done { .. } | Action::Highlight { .. })
+                && !low_risk(
+                    action,
+                    action
+                        .element()
+                        .and_then(|id| unique_element(observation, id).ok()),
+                    observation,
+                )
+        }),
+        stale: observation.snapshot.is_empty()
+            || action
+                .and_then(Action::element)
+                .is_some_and(|id| unique_element(observation, id).is_err()),
+    }
 }
 
 fn low_risk(action: &Action, target: Option<&Element>, observation: &Observation) -> bool {
@@ -713,6 +806,100 @@ mod tests {
         }
     }
 
+    #[test]
+    fn heuristic_classifies_offline_completion_risk_and_staleness() {
+        let mut frame = observation();
+        let request = request(Mode::Drive, "show window");
+        let done = Action::Done {
+            intent: "Complete".into(),
+        };
+        assert_eq!(
+            heuristic_decision(&request, &frame, Some(&done)),
+            Decision {
+                for_me: true,
+                done: true,
+                risky: false,
+                stale: false
+            }
+        );
+        let missing = Action::Click {
+            element: "missing".into(),
+            intent: String::new(),
+        };
+        let decision = heuristic_decision(&request, &frame, Some(&missing));
+        assert!(!decision.done && decision.risky && decision.stale);
+        frame.window = "unrelated".into();
+        assert!(!heuristic_decision(&request, &frame, None).for_me);
+    }
+
+    #[tokio::test]
+    async fn provider_can_raise_risk_or_decline_but_not_remove_local_approval() {
+        struct Advisory(Decision);
+        #[async_trait::async_trait]
+        impl Planner for Advisory {
+            async fn plan(&self, _: &Request, _: &Observation) -> Result<Action> {
+                Ok(Action::TypeText {
+                    element: "editor".into(),
+                    text: "hello".into(),
+                    intent: String::new(),
+                })
+            }
+
+            async fn candidate(
+                &self,
+                request: &Request,
+                observation: &Observation,
+                _: &[Receipt],
+            ) -> Result<Candidate> {
+                Ok(Candidate {
+                    action: self.plan(request, observation).await?,
+                    decision: Some(self.0),
+                })
+            }
+        }
+        let base = Decision {
+            for_me: true,
+            done: false,
+            risky: true,
+            stale: false,
+        };
+        let request = request(Mode::Drive, "mock");
+        let mut frame = observation();
+        let raised = plan(request.clone(), &frame, &Advisory(base))
+            .await
+            .unwrap();
+        assert!(raised.proposal().needs_approval);
+        frame.elements[0].label = "Password".into();
+        let lowered = plan(
+            request.clone(),
+            &frame,
+            &Advisory(Decision {
+                risky: false,
+                ..base
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(lowered.proposal().needs_approval);
+        for decision in [
+            Decision {
+                for_me: false,
+                ..base
+            },
+            Decision {
+                stale: true,
+                ..base
+            },
+            Decision { done: true, ..base },
+        ] {
+            assert!(
+                plan(request.clone(), &frame, &Advisory(decision))
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
     #[tokio::test]
     async fn instant_highlight_does_not_call_model_or_require_approval() {
         struct Never;
@@ -819,6 +1006,23 @@ mod tests {
     fn instant_command_requires_an_exact_phrase_and_one_editor() {
         let mut frame = observation();
         assert!(instant("show editor and type", &frame).unwrap().is_none());
+        assert!(matches!(
+            instant("show window", &frame).unwrap(),
+            Some(Action::Highlight {
+                target: Target::Visual { .. },
+                ..
+            })
+        ));
+        assert!(
+            matches!(instant("select all", &frame).unwrap(), Some(Action::KeyChord { chord, .. }) if chord.ctrl && chord.key == "a")
+        );
+        assert!(matches!(
+            instant("LAUNCH CALCULATOR", &frame).unwrap(),
+            Some(Action::LaunchApp {
+                app: LocalApp::Calculator,
+                ..
+            })
+        ));
         assert!(matches!(
             instant("  SHOW Editor  ", &frame).unwrap(),
             Some(Action::Highlight { target: Target::Element { id }, .. }) if id == "editor"

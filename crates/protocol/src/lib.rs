@@ -5,6 +5,15 @@ use ts_rs::TS;
 pub mod command;
 pub mod media;
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Decision {
+    pub for_me: bool,
+    pub done: bool,
+    pub risky: bool,
+    pub stale: bool,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, TS, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Mode {

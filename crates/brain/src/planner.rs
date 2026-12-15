@@ -2,8 +2,9 @@ use crate::{Receipt, editor};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use reqwest::{Client, Url, header};
+use serde::Deserialize;
 use serde_json::{Value, json};
-use skydive_protocol::{Action, Observation, Request, Target};
+use skydive_protocol::{Action, Decision, Observation, Request, Target};
 use std::time::Duration;
 
 #[async_trait]
@@ -17,6 +18,33 @@ pub trait Planner: Send + Sync {
         _history: &[Receipt],
     ) -> Result<Action> {
         self.plan(request, observation).await
+    }
+
+    async fn candidate(
+        &self,
+        request: &Request,
+        observation: &Observation,
+        history: &[Receipt],
+    ) -> Result<Candidate> {
+        Ok(Candidate::local(
+            self.next(request, observation, history).await?,
+        ))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Candidate {
+    pub action: Action,
+    pub decision: Option<Decision>,
+}
+
+impl Candidate {
+    pub fn local(action: Action) -> Self {
+        Self {
+            action,
+            decision: None,
+        }
     }
 }
 
@@ -131,8 +159,7 @@ pub struct HttpPlanner {
     key: Option<header::HeaderValue>,
 }
 
-const SYSTEM: &str = r#"Return one JSONL record, without markdown. Use an enabled element id from this observation.
-Every record includes kind and intent. Extra fields by kind:
+const SYSTEM: &str = r#"Return one compact JSON object on a single line, without markdown, with action and decision. Decision has four boolean fields: for_me (the request applies to the selected window), done (the current state proves completion), risky (potentially significant or unintended side effects), stale (the observation cannot support the action). These flags cannot grant permission. The action includes kind and intent. Use an enabled element id from this observation. Extra action fields by kind:
 highlight: target {"kind":"element","id":"id"} or {"kind":"visual","rect":{"x":0,"y":0,"width":10,"height":10}} in original window pixels;
 click, invoke, double_click, select: element;
 type_text, set_value: element and text (exact replacement; only for an explicit text request);
@@ -274,6 +301,7 @@ impl HttpPlanner {
                     parts.push(json!({"type":"image_url","image_url":{"url":format!("data:image/jpeg;base64,{jpeg}")}}));
                 }
                 json!({"model": self.model, "stream": true, "max_tokens": 1024,
+                    "response_format":{"type":"json_object"},
                     "messages":[{"role":"system","content":SYSTEM},{"role":"user","content":parts}]})
             }
             Vendor::Anthropic => {
@@ -290,7 +318,7 @@ impl HttpPlanner {
                     parts.push(json!({"inlineData":{"mimeType":"image/jpeg","data":jpeg}}));
                 }
                 json!({"systemInstruction":{"parts":[{"text":SYSTEM}]},
-                    "generationConfig":{"maxOutputTokens":1024},"contents":[{"role":"user","parts":parts}]})
+                    "generationConfig":{"maxOutputTokens":1024,"responseMimeType":"application/json"},"contents":[{"role":"user","parts":parts}]})
             }
         }
     }
@@ -308,6 +336,15 @@ impl Planner for HttpPlanner {
         observation: &Observation,
         history: &[Receipt],
     ) -> Result<Action> {
+        Ok(self.candidate(request, observation, history).await?.action)
+    }
+
+    async fn candidate(
+        &self,
+        request: &Request,
+        observation: &Observation,
+        history: &[Receipt],
+    ) -> Result<Candidate> {
         let mut builder = self
             .client
             .post(self.endpoint.clone())
@@ -341,7 +378,7 @@ impl Planner for HttpPlanner {
         {
             stream.push(&chunk)?;
         }
-        stream.finish()
+        stream.finish_candidate()
     }
 }
 
@@ -349,7 +386,7 @@ struct StreamDecoder {
     vendor: Vendor,
     pending: Vec<u8>,
     text: String,
-    action: Option<Action>,
+    action: Option<Candidate>,
     bytes: usize,
 }
 
@@ -434,13 +471,19 @@ impl StreamDecoder {
         }
         ensure!(self.action.is_none(), "A task may propose only one action");
         self.action = Some(
-            serde_json::from_str(line)
+            serde_json::from_str::<Candidate>(line)
+                .or_else(|_| serde_json::from_str::<Action>(line).map(Candidate::local))
                 .map_err(|_| anyhow::anyhow!("Invalid typed action from provider"))?,
         );
         Ok(())
     }
 
-    fn finish(mut self) -> Result<Action> {
+    #[cfg(test)]
+    fn finish(self) -> Result<Action> {
+        Ok(self.finish_candidate()?.action)
+    }
+
+    fn finish_candidate(mut self) -> Result<Candidate> {
         let last = std::mem::take(&mut self.pending);
         self.line(&last)?;
         let last = std::mem::take(&mut self.text);
@@ -554,6 +597,7 @@ mod tests {
                     Vendor::OpenAi => {
                         assert_eq!(body["model"], "mock-model");
                         assert_eq!(body["stream"], true);
+                        assert_eq!(body["response_format"]["type"], "json_object");
                         assert_eq!(
                             body["messages"][0],
                             json!({"role":"system","content":SYSTEM})
@@ -588,6 +632,10 @@ mod tests {
                     Vendor::Gemini => {
                         assert_eq!(body["systemInstruction"]["parts"][0]["text"], SYSTEM);
                         assert_eq!(body["generationConfig"]["maxOutputTokens"], 1024);
+                        assert_eq!(
+                            body["generationConfig"]["responseMimeType"],
+                            "application/json"
+                        );
                         assert_eq!(body["contents"][0]["role"], "user");
                         assert_eq!(
                             body["contents"][0]["parts"][1],
@@ -602,7 +650,10 @@ mod tests {
                 assert_eq!(content["request"], "mock request");
                 assert_eq!(content["previous_steps"][0]["status"], "applied");
                 socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").unwrap();
-                for fragment in [&ACTION[..21], &ACTION[21..], "\n"] {
+                let structured = format!(
+                    r#"{{"action":{ACTION},"decision":{{"for_me":true,"done":false,"risky":true,"stale":false}}}}"#
+                );
+                for fragment in [&structured[..21], &structured[21..], "\n"] {
                     let event = match vendor {
                         Vendor::OpenAi => json!({"choices":[{"delta":{"content":fragment}}]}),
                         Vendor::Anthropic => json!({"delta":{"text":fragment}}),
@@ -640,7 +691,7 @@ mod tests {
                 jpeg: Some("AA==".into()),
             };
             let step = client
-                .next(
+                .candidate(
                     &request,
                     &observation,
                     &[Receipt {
@@ -650,9 +701,16 @@ mod tests {
                 )
                 .await;
             server.join().unwrap();
+            let step = step.unwrap();
+            assert_eq!(step.action, serde_json::from_str::<Action>(ACTION).unwrap());
             assert_eq!(
-                step.unwrap(),
-                serde_json::from_str::<Action>(ACTION).unwrap()
+                step.decision,
+                Some(Decision {
+                    for_me: true,
+                    done: false,
+                    risky: true,
+                    stale: false
+                })
             );
         }
     }

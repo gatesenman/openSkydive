@@ -5,9 +5,9 @@ use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use skydive_brain::{Planner, Receipt};
+use skydive_brain::{Candidate, Planner, Receipt};
 use skydive_protocol::{
-    Action, Observation, Request, Status, command,
+    Action, Decision, Observation, Request, Status, command,
     media::{Frame, Kind, MAX_AUDIO_BYTES},
 };
 use std::{
@@ -70,12 +70,22 @@ enum ClientEvent {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum BrainEvent {
-    Hello { version: u32, nonce: Uuid },
-    Command { line: String },
+    Hello {
+        version: u32,
+        nonce: Uuid,
+    },
+    Command {
+        line: String,
+        decision: Option<Decision>,
+    },
     VoiceReady,
-    Transcript { text: String },
+    Transcript {
+        text: String,
+    },
     Spoken,
-    Error { message: String },
+    Error {
+        message: String,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -254,6 +264,15 @@ impl Planner for BrainClient {
         observation: &Observation,
         history: &[Receipt],
     ) -> Result<Action> {
+        Ok(self.candidate(request, observation, history).await?.action)
+    }
+
+    async fn candidate(
+        &self,
+        request: &Request,
+        observation: &Observation,
+        history: &[Receipt],
+    ) -> Result<Candidate> {
         let mut wire = self.wire.lock().await;
         let mut observation = observation.clone();
         let screen_sequence = match observation.jpeg.take() {
@@ -277,7 +296,10 @@ impl Planner for BrainClient {
         )
         .await?;
         match receive(&mut wire.socket).await? {
-            BrainEvent::Command { line } => command::decode(&line).context("Invalid brain command"),
+            BrainEvent::Command { line, decision } => Ok(Candidate {
+                action: command::decode(&line).context("Invalid brain command")?,
+                decision,
+            }),
             BrainEvent::Error { message } => bail!("{message}"),
             _ => bail!("Unexpected planning response"),
         }
@@ -477,11 +499,17 @@ pub fn serve(runtime: tokio::runtime::Runtime) -> Result<()> {
                 })
                 .collect();
             let response = match planner
-                .next(&request, &observation, &history)
+                .candidate(&request, &observation, &history)
                 .await
-                .and_then(|action| command::encode(&action).context("Cannot encode brain command"))
-            {
-                Ok(line) => BrainEvent::Command { line },
+                .and_then(|candidate| {
+                    let line = command::encode(&candidate.action)
+                        .context("Cannot encode brain command")?;
+                    Ok(BrainEvent::Command {
+                        line,
+                        decision: candidate.decision,
+                    })
+                }) {
+                Ok(event) => event,
                 Err(error) => brain_error(error),
             };
             send(&mut wire, &response).await?;

@@ -67,6 +67,10 @@ fallback can guide the user, but does not authorize blind writes.
 Stages: start → observe → plan → policy/preview → approval when required → apply →
 re-observe → verify → replan or finish. Drive stops on cancellation, an
 unverified text write, or after eight executed actions. Model providers stream a narrow JSONL action
+with optional typed `for_me`, `done`, `risky` and `stale` decisions. A
+provider can decline or raise risk; it cannot grant permission or downgrade
+the local policy. Exact local commands such as `show window`, `select all`,
+and `launch calculator` use no provider and go through the same gate.
 language; the brain parses complete bounded records and rejects unknown keys,
 actions and malformed targets. Cancellation takes precedence over an
 in-flight proposal or stale approval. Preview is not execution.
