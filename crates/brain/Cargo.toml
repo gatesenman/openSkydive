@@ -1,0 +1,16 @@
+[package]
+name = "skydive-brain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+skydive-protocol = { path = "../protocol" }
+serde_json.workspace = true
+anyhow = "1"
+async-trait = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

@@ -1,0 +1,302 @@
+mod planner;
+pub use planner::{Demo, HttpPlanner, Planner, Vendor};
+
+use anyhow::{Result, bail, ensure};
+use skydive_protocol::*;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+const APPROVAL_LIFETIME: Duration = Duration::from_secs(30);
+
+pub struct Pending {
+    proposal: Proposal,
+    expires: Instant,
+}
+
+impl Pending {
+    pub fn proposal(&self) -> &Proposal {
+        &self.proposal
+    }
+
+    pub fn approve(self, id: &str, now: Instant) -> Result<Approved> {
+        ensure!(
+            self.proposal.id == id,
+            "Approval does not match the proposal"
+        );
+        ensure!(
+            now < self.expires,
+            "Approval expired; request a new proposal"
+        );
+        ensure!(
+            self.proposal.needs_approval && self.proposal.mode == Mode::Drive,
+            "Action is preview only"
+        );
+        Ok(Approved(self.proposal))
+    }
+}
+
+pub struct Approved(Proposal);
+
+impl Approved {
+    pub fn proposal(&self) -> &Proposal {
+        &self.0
+    }
+
+    pub fn verify(self, observation: &Observation) -> Status {
+        let p = self.0;
+        if let Action::TypeText { element, text, .. } = p.action
+            && observation.window == p.window
+            && observation.snapshot != p.snapshot
+            && unique_element(observation, &element)
+                .ok()
+                .and_then(|e| e.value.as_deref())
+                == Some(&text)
+        {
+            return Status::Verified;
+        }
+        Status::Unverified
+    }
+}
+
+pub async fn plan(
+    request: Request,
+    observation: &Observation,
+    provider: &dyn Planner,
+) -> Result<Pending> {
+    ensure!(
+        !request.window.is_empty()
+            && request.window == observation.window
+            && !observation.snapshot.is_empty(),
+        "Observation does not match the selected window"
+    );
+    ensure!(
+        !request.request.trim().is_empty() && request.request.chars().count() <= 2000,
+        "Enter a request of 1–2000 characters"
+    );
+    let action = match instant(&request.request, observation)? {
+        Some(action) => action,
+        None => provider.plan(&request, observation).await?,
+    };
+    prepare(request.mode, observation, action, Instant::now())
+}
+
+fn instant(request: &str, observation: &Observation) -> Result<Option<Action>> {
+    if request.trim().eq_ignore_ascii_case("show editor") {
+        let element = editor(observation)?;
+        return Ok(Some(Action::Highlight {
+            target: Target::Element {
+                id: element.id.clone(),
+            },
+            intent: "Use this editable field.".into(),
+        }));
+    }
+    Ok(None)
+}
+
+fn editor(observation: &Observation) -> Result<&Element> {
+    let mut editors = observation.elements.iter().filter(|e| e.editable);
+    let Some(editor) = editors.next() else {
+        bail!("No editable field was found")
+    };
+    ensure!(
+        editors.next().is_none(),
+        "Multiple editable fields; target is ambiguous"
+    );
+    Ok(editor)
+}
+
+fn unique_element<'a>(observation: &'a Observation, id: &str) -> Result<&'a Element> {
+    ensure!(!id.is_empty(), "Empty element identifier");
+    let mut matches = observation.elements.iter().filter(|e| e.id == id);
+    let Some(element) = matches.next() else {
+        bail!("Element is missing from the observation")
+    };
+    ensure!(matches.next().is_none(), "Element identifier is ambiguous");
+    Ok(element)
+}
+
+fn prepare(
+    mode: Mode,
+    observation: &Observation,
+    mut action: Action,
+    now: Instant,
+) -> Result<Pending> {
+    let (rect, needs_approval) = match &mut action {
+        Action::TypeText {
+            element,
+            text,
+            intent,
+        } => {
+            ensure!(
+                !text.is_empty()
+                    && text.chars().count() <= 2000
+                    && !text.chars().any(char::is_control),
+                "Only non-empty single-line text up to 2000 characters is supported"
+            );
+            let target = unique_element(observation, element)?;
+            ensure!(target.editable, "Element is not editable");
+            // The approval text is locally constructed; provider copy cannot misstate a write.
+            *intent = format!(
+                "Replace text in {}.",
+                if target.label.is_empty() {
+                    "the editable field"
+                } else {
+                    &target.label
+                }
+            );
+            (target.rect, mode == Mode::Drive)
+        }
+        Action::Highlight { target, intent } => {
+            ensure!(
+                !intent.trim().is_empty() && intent.chars().count() <= 500,
+                "Invalid highlight instruction"
+            );
+            let rect = match target {
+                Target::Element { id } => unique_element(observation, id)?.rect,
+                Target::Visual { rect } => *rect,
+            };
+            (rect, false)
+        }
+    };
+    ensure!(
+        rect.width > 0 && rect.height > 0,
+        "Target has no visible bounds"
+    );
+    ensure!(
+        rect.x
+            .checked_add(rect.width)
+            .is_some_and(|right| right <= observation.width)
+            && rect
+                .y
+                .checked_add(rect.height)
+                .is_some_and(|bottom| bottom <= observation.height),
+        "Target is outside the selected window"
+    );
+    Ok(Pending {
+        proposal: Proposal {
+            id: Uuid::new_v4().to_string(),
+            mode,
+            window: observation.window.clone(),
+            snapshot: observation.snapshot.clone(),
+            action,
+            rect,
+            needs_approval,
+        },
+        expires: now + APPROVAL_LIFETIME,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn observation() -> Observation {
+        Observation {
+            window: "window".into(),
+            snapshot: "frame1".into(),
+            width: 500,
+            height: 400,
+            jpeg: None,
+            elements: vec![Element {
+                id: "editor".into(),
+                label: "Notes".into(),
+                editable: true,
+                rect: Rect {
+                    x: 4,
+                    y: 6,
+                    width: 88,
+                    height: 24,
+                },
+                value: Some(String::new()),
+            }],
+        }
+    }
+
+    fn request(mode: Mode, text: &str) -> Request {
+        Request {
+            mode,
+            window: "window".into(),
+            request: text.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn visual_modes_cannot_authorize_writes() {
+        for mode in [Mode::Guide, Mode::DryRun] {
+            let p = plan(request(mode, "type hello"), &observation(), &Demo)
+                .await
+                .unwrap();
+            let id = p.proposal().id.clone();
+            assert!(!p.proposal().needs_approval);
+            assert!(p.approve(&id, Instant::now()).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn drive_approval_is_bound_to_proposal_and_expires() {
+        let p = plan(request(Mode::Drive, "type hello"), &observation(), &Demo)
+            .await
+            .unwrap();
+        assert!(p.proposal().needs_approval);
+        assert!(p.approve("other", Instant::now()).is_err());
+        let p = plan(request(Mode::Drive, "type hello"), &observation(), &Demo)
+            .await
+            .unwrap();
+        let id = p.proposal().id.clone();
+        assert!(p.approve(&id, Instant::now() + APPROVAL_LIFETIME).is_err());
+    }
+
+    #[tokio::test]
+    async fn verification_checks_fresh_matching_native_state() {
+        for (snapshot, value, expected) in [
+            ("frame1", "hello", Status::Unverified),
+            ("frame2", "wrong", Status::Unverified),
+            ("frame2", "hello", Status::Verified),
+        ] {
+            let mut frame = observation();
+            let p = plan(request(Mode::Drive, "type hello"), &frame, &Demo)
+                .await
+                .unwrap();
+            let id = p.proposal().id.clone();
+            let approved = p.approve(&id, Instant::now()).unwrap();
+            frame.snapshot = snapshot.into();
+            frame.elements[0].value = Some(value.into());
+            assert_eq!(approved.verify(&frame), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn instant_highlight_does_not_call_model_or_require_approval() {
+        struct Never;
+        #[async_trait::async_trait]
+        impl Planner for Never {
+            async fn plan(&self, _: &Request, _: &Observation) -> Result<Action> {
+                panic!("model called")
+            }
+        }
+        let p = plan(request(Mode::Drive, "Show editor"), &observation(), &Never)
+            .await
+            .unwrap();
+        assert!(matches!(p.proposal().action, Action::Highlight { .. }));
+        assert!(!p.proposal().needs_approval);
+    }
+
+    #[test]
+    fn rejects_uneditable_ambiguous_out_of_bounds_and_multiline_targets() {
+        let command = |text: &str| Action::TypeText {
+            element: "editor".into(),
+            text: text.into(),
+            intent: "model copy".into(),
+        };
+        let mut frame = observation();
+        assert!(prepare(Mode::Drive, &frame, command("line\nbreak"), Instant::now()).is_err());
+        frame.elements.push(frame.elements[0].clone());
+        assert!(prepare(Mode::Guide, &frame, command("line"), Instant::now()).is_err());
+        frame.elements.pop();
+        frame.elements[0].editable = false;
+        assert!(prepare(Mode::Drive, &frame, command("line"), Instant::now()).is_err());
+        frame.elements[0].editable = true;
+        frame.elements[0].rect.x = u32::MAX;
+        assert!(prepare(Mode::DryRun, &frame, command("line"), Instant::now()).is_err());
+    }
+}
