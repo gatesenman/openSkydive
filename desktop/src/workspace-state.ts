@@ -1,0 +1,87 @@
+import type { Mode, Proposal, Status, Update } from "./protocol";
+
+export type Theme = "dark" | "light";
+export type TargetWindow = { id: string; title: string };
+export type Provider = "demo" | "open_ai" | "anthropic" | "gemini";
+export type Settings = {
+  provider: Provider; endpoint: string; model: string; share_image: boolean; show_image: boolean;
+};
+export const defaults: Settings = {
+  provider: "demo", endpoint: "", model: "", share_image: false, show_image: true,
+};
+export const providers = [
+  ["demo", "Offline demo"], ["open_ai", "OpenAI-compatible"], ["anthropic", "Anthropic"], ["gemini", "Gemini"],
+] as const;
+export const modes: [Mode, string][] = [["guide", "Guide"], ["dry-run", "Dry-run"], ["drive", "Drive"]];
+export const statusMessage: Record<Status, string> = {
+  preview: "Preview only. No input was sent.",
+  verified: "Verified in a fresh observation of the selected window.",
+  applied: "Action sent and the window observed again.",
+  unverified: "The action was attempted, but its result could not be verified.",
+  denied: "Approval declined. No input was sent for this step.",
+  stopped: "Stopped. Any completed action is not undone.",
+  done: "Task complete.",
+  step_limit: "Step limit reached. Review the result in the selected window.",
+};
+
+export type PanelUpdate = Update & {
+  element_label: string | null;
+  thumbnail: string | null;
+  receipt: { status: Status; thumbnail: string | null } | null;
+  warning: string | null;
+};
+export type StepCard = {
+  proposal: Proposal;
+  element: string | null;
+  number: number;
+  status: Status | "pending" | "error";
+  thumbnail?: string | null;
+};
+export type Turn = {
+  id: string;
+  request: string;
+  target: string;
+  mode: Mode;
+  steps: StepCard[];
+  result?: { status: Status | "error"; text: string };
+};
+
+export function loadSettings(): Settings {
+  try {
+    return { ...defaults, ...JSON.parse(localStorage.getItem("openSkydive.settings") ?? "{}") };
+  } catch {
+    return defaults;
+  }
+}
+
+export function modelLabel(settings: Settings) {
+  return settings.provider === "demo"
+    ? "Offline demo"
+    : settings.model.trim() || providers.find(([value]) => value === settings.provider)?.[1] || "Model";
+}
+
+export function finishTurn(turn: Turn, status: Status | "error", text: string): Turn {
+  return {
+    ...turn,
+    steps: turn.steps.map(step => step.status === "pending" ? { ...step, status } : step),
+    result: { status, text },
+  };
+}
+
+export function receiveUpdate(turn: Turn, update: PanelUpdate): Turn {
+  const { proposal, receipt } = update;
+  const steps = turn.steps.map(step => step.status === "pending" && receipt
+    ? { ...step, status: receipt.status, thumbnail: receipt.thumbnail ?? step.thumbnail }
+    : step);
+  if (proposal) {
+    steps.push({
+      proposal, number: update.step + 1, status: proposal.needs_approval ? "pending" : "preview",
+      element: update.element_label, thumbnail: update.thumbnail,
+    });
+    return { ...turn, steps, result: undefined };
+  }
+  const result = update.warning
+    ? { status: "error" as const, text: `Could not continue: ${update.warning}` }
+    : { status: update.status, text: update.note ?? statusMessage[update.status] };
+  return finishTurn({ ...turn, steps }, result.status, result.text);
+}

@@ -1,0 +1,208 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { ArrowUp, ChevronDown, CircleAlert, GripHorizontal, Minus, Monitor, RefreshCw, ScanLine, Settings2, Square } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Conversation, Welcome } from "./conversation";
+import { useFloatingWindow } from "./floating";
+import type { Mode } from "./protocol";
+import { SettingsDialog } from "./settings";
+import { defaults, finishTurn, loadSettings, modelLabel, modes, providers, receiveUpdate, statusMessage } from "./workspace-state";
+import type { PanelUpdate, Provider, TargetWindow, Theme, Turn } from "./workspace-state";
+
+const avatar = new URL("../icon.svg", import.meta.url).href;
+
+export function Workspace() {
+  const [windows, setWindows] = useState<TargetWindow[]>([]);
+  const [target, setTarget] = useState("");
+  const [mode, setMode] = useState<Mode>("guide");
+  const [draft, setDraft] = useState("");
+  const [queued, setQueued] = useState("");
+  const [theme, setTheme] = useState<Theme>(() => localStorage.getItem("openSkydive.theme") === "light" ? "light" : "dark");
+  const [settings, setSettings] = useState(loadSettings);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [active, setActive] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const chat = useRef<HTMLDivElement>(null);
+  const current = useRef<{ id: string; revision: number } | undefined>(undefined);
+  const revision = useRef(0);
+  const floating = useFloatingWindow();
+  const selected = windows.find(window => window.id === target);
+  const locked = !!active;
+
+  async function refresh() {
+    try {
+      const available = await invoke<TargetWindow[]>("list_windows");
+      setWindows(available);
+      setTarget(previous => available.some(window => window.id === previous) ? previous : "");
+      setNotice(available.length ? "" : "Open an app, then refresh the window list.");
+    } catch (error) { setNotice(String(error)); }
+  }
+
+  useEffect(() => {
+    void refresh();
+    const subscription = listen("task-stopped", () => {
+      const run = current.current;
+      current.current = undefined;
+      revision.current++;
+      setActive(undefined);
+      setBusy(false);
+      setQueued("");
+      if (run) edit(run.id, turn => finishTurn(turn, "stopped", statusMessage.stopped));
+    });
+    return () => { void subscription.then(unlisten => unlisten()); };
+  }, []);
+  useEffect(() => { localStorage.setItem("openSkydive.settings", JSON.stringify(settings)); }, [settings]);
+  useEffect(() => { localStorage.setItem("openSkydive.theme", theme); }, [theme]);
+  useEffect(() => { if (chat.current) chat.current.scrollTop = chat.current.scrollHeight; }, [turns, busy, floating.collapsed]);
+  useEffect(() => {
+    if (!active && queued) {
+      setQueued("");
+      start(queued, false);
+    }
+  }, [active, queued]);
+
+  function edit(id: string, update: (turn: Turn) => Turn) {
+    setTurns(existing => existing.map(turn => turn.id === id ? update(turn) : turn));
+  }
+  function apply(id: string, update: PanelUpdate) {
+    edit(id, turn => receiveUpdate(turn, update));
+    if (!update.proposal?.needs_approval) {
+      setActive(undefined);
+      if (update.warning || ["denied", "stopped", "unverified", "step_limit"].includes(update.status)) setQueued("");
+      if (update.proposal?.mode === "drive" || !update.proposal) current.current = undefined;
+    }
+  }
+
+  async function perform(run: { id: string; revision: number }, job: () => Promise<void>) {
+    setBusy(true);
+    try { await job(); }
+    catch (error) {
+      if (revision.current === run.revision) {
+        edit(run.id, turn => finishTurn(turn, "error", String(error)));
+        current.current = undefined;
+        setQueued("");
+        try { await invoke("stop"); } catch { /* the task may already be gone */ }
+        if (revision.current === run.revision) setActive(undefined);
+      }
+    } finally { if (revision.current === run.revision) setBusy(false); }
+  }
+
+  function start(request: string, clearDraft = true) {
+    if (!selected || !request.trim()) return;
+    const id = String(++revision.current);
+    const run = { id, revision: revision.current };
+    current.current = run;
+    if (clearDraft) setDraft("");
+    setNotice("");
+    setTurns(previous => [...previous, { id, request, target: selected.title, mode, steps: [] }]);
+    setActive(id);
+    void perform(run, async () => {
+      const update = await invoke<PanelUpdate>("propose", { request: { window: target, request, mode }, settings });
+      if (revision.current === run.revision) apply(id, update);
+    });
+  }
+
+  function send() {
+    if (!draft.trim() || !selected) return;
+    if (locked) { setQueued(draft.trim()); setDraft(""); }
+    else start(draft.trim());
+  }
+
+  function decide(id: string, accept: boolean) {
+    const run = current.current;
+    if (!run || busy) return;
+    void perform(run, async () => {
+      if (!accept) {
+        await invoke("reject", { id });
+        if (revision.current !== run.revision) return;
+        edit(run.id, turn => finishTurn(turn, "denied", statusMessage.denied));
+        current.current = undefined;
+        setQueued("");
+        setActive(undefined);
+      } else {
+        const update = await invoke<PanelUpdate>("approve", { id });
+        if (revision.current === run.revision) apply(run.id, update);
+      }
+    });
+  }
+  async function stop() {
+    try { await invoke("stop"); }
+    catch (error) { setNotice(String(error)); }
+  }
+
+  return (
+    <div className={floating.collapsed ? "bubble-wrap" : "shell"} data-theme={theme}>
+      {floating.collapsed ? <button type="button" className="bubble" aria-label="Restore openSkydive" disabled={floating.moving} onClick={() => void floating.toggle()}>
+        <img src={avatar} alt="" /><span className={locked ? "pulse" : ""} />
+      </button> : <>
+        <header className="drag-strip" onPointerDown={event => {
+          if (event.button === 0 && !(event.target as HTMLElement).closest("button")) floating.drag();
+        }}>
+          <img src={avatar} alt="" /><strong>openSkydive</strong>
+          <span className="drag-handle"><GripHorizontal size={18} /></span>
+          <span className="live-dot" title={locked ? "Working" : "Ready"} data-busy={locked} />
+          <button type="button" className="icon-button" aria-label="Settings" disabled={locked} onClick={() => setSettingsOpen(true)}><Settings2 size={17} /></button>
+          <button type="button" className="icon-button" aria-label="Collapse to bubble" disabled={floating.moving} onClick={() => void floating.toggle()}><Minus size={17} /></button>
+        </header>
+        <main className="chat" ref={chat}>
+          {!turns.length ? <Welcome suggest={request => { setDraft(request); textarea.current?.focus(); }} /> :
+            turns.map(turn => <Conversation key={turn.id} turn={turn} busy={busy && active === turn.id} active={active === turn.id} decide={decide} />)}
+        </main>
+        <footer className="composer-wrap">
+          {notice && <p className="notice" role="status"><CircleAlert size={13} /> {notice}</p>}
+          {queued && <div className="queue-note"><span>Next · {queued}</span><button type="button" onClick={() => { setDraft(queued); setQueued(""); }}>Edit</button></div>}
+          <form className="composer" onSubmit={event => { event.preventDefault(); send(); }}>
+            <textarea ref={textarea} aria-label="Message" rows={2} placeholder={locked ? "Queue a follow-up…" : "Ask me to do something…"} maxLength={2000} value={draft}
+              onChange={event => setDraft(event.target.value)} onKeyDown={event => {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); }
+              }} />
+            <div className="composer-tools">
+              <label className="picker model-picker" title={modelLabel(settings)}>
+                <select aria-label="Model provider" value={settings.provider} disabled={locked} onChange={event => {
+                  const provider = event.target.value as Provider;
+                  setSettings({ ...defaults, show_image: settings.show_image, provider });
+                  if (provider !== "demo") setSettingsOpen(true);
+                }}>
+                  {providers.map(([value, label]) => <option key={value} value={value}>{value === settings.provider ? modelLabel(settings) : label}</option>)}
+                </select><ChevronDown size={12} />
+              </label>
+              <label className="picker target-picker" title={selected?.title}>
+                <Monitor size={13} />
+                <select aria-label="Target window" value={target} disabled={locked} onChange={event => {
+                  if (current.current) void stop();
+                  setTarget(event.target.value);
+                }}>
+                  <option value="">Choose window</option>
+                  {windows.map(window => <option key={window.id} value={window.id}>{window.title}</option>)}
+                </select><ChevronDown size={12} />
+              </label>
+              <button type="button" className="icon-button tool-button" title="Refresh windows" aria-label="Refresh windows" disabled={locked} onClick={() => void refresh()}><RefreshCw size={14} /></button>
+              <button type="button" className="icon-button tool-button" title="Re-observe target" aria-label="Re-observe target" disabled={locked || !target} onClick={() => {
+                void invoke<number>("reobserve", { target }).then(count => setNotice(`Fresh observation: ${count} visible elements.`), error => setNotice(String(error)));
+              }}><ScanLine size={15} /></button>
+            </div>
+            <div className="composer-actions">
+              <div className="segments" role="group" aria-label="Mode">
+                {modes.map(([value, label]) => <button key={value} type="button" aria-pressed={mode === value} disabled={locked} onClick={() => {
+                  if (current.current) void stop();
+                  setMode(value);
+                }}>{label}</button>)}
+              </div>
+              <div className="flex items-center gap-2">
+                {locked ? <>
+                  {!!draft.trim() && <button className="button secondary queue-button" type="submit">Queue</button>}
+                  <button className="send-button stop-button" type="button" aria-label="Stop task" title="Stop task · Esc twice" onClick={() => void stop()}><Square size={15} fill="currentColor" /></button>
+                </> : <button className="send-button" type="submit" aria-label="Send message" disabled={!target || !draft.trim()}><ArrowUp size={19} strokeWidth={2.4} /></button>}
+              </div>
+            </div>
+          </form>
+          <div className="composer-hint"><span>{mode === "drive" ? "Every action asks first." : "No input without Drive."}</span><button type="button" onClick={() => void stop()} title="Stop or clear the highlight"><kbd>Esc</kbd> ×2 to stop</button></div>
+        </footer>
+        {settingsOpen && <SettingsDialog settings={settings} setSettings={setSettings} theme={theme} setTheme={setTheme} close={() => setSettingsOpen(false)} />}
+      </>}
+    </div>
+  );
+}

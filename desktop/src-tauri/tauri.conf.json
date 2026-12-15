@@ -10,13 +10,14 @@
   },
   "app": {
     "windows": [
-      { "label": "main", "title": "openSkydive", "width": 560, "height": 690, "minWidth": 420, "minHeight": 500 },
+      { "label": "main", "title": "openSkydive", "width": 408, "height": 640,
+        "decorations": false, "alwaysOnTop": true, "transparent": true, "shadow": false, "resizable": false, "visible": false },
       { "label": "overlay", "url": "index.html?overlay", "visible": false, "focus": false,
         "transparent": true, "decorations": false, "alwaysOnTop": true, "skipTaskbar": true, "shadow": false }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost",
-      "capabilities": ["desktop"]
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost",
+      "capabilities": ["desktop", "chat-window"]
     }
   },
   "bundle": { "active": false, "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.icns", "icons/icon.ico"] }

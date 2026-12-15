@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use skydive_brain::{Demo, HttpPlanner, Pending, Run, Step, Vendor};
 use skydive_platform::{Native, Platform, Window};
 use skydive_protocol::{Action, Observation, Request, Status, Update};
@@ -26,6 +26,35 @@ struct Flow {
     run: Run,
     planner: Option<HttpPlanner>,
     share_image: bool,
+    show_image: bool,
+}
+
+#[derive(Serialize)]
+struct PresentedUpdate {
+    #[serde(flatten)]
+    update: Update,
+    element_label: Option<String>,
+    thumbnail: Option<String>,
+    receipt: Option<ActionReceipt>,
+    warning: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ActionReceipt {
+    status: Status,
+    thumbnail: Option<String>,
+}
+
+impl PresentedUpdate {
+    fn new(update: Update) -> Self {
+        Self {
+            update,
+            element_label: None,
+            thumbnail: None,
+            receipt: None,
+            warning: None,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -43,6 +72,8 @@ struct Settings {
     endpoint: String,
     model: String,
     share_image: bool,
+    #[serde(default)]
+    show_image: bool,
 }
 
 impl Settings {
@@ -143,13 +174,37 @@ fn stop(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+fn observe_for_panel(target: &str, show_image: bool, share_image: bool) -> Result<Observation> {
+    Native
+        .observe(target, show_image || share_image)
+        .or_else(|error| {
+            if show_image && !share_image {
+                Native.observe(target, false)
+            } else {
+                Err(error)
+            }
+        })
+}
+
+fn panel_thumbnail(
+    observation: &mut Observation,
+    show_image: bool,
+    share_image: bool,
+) -> Option<String> {
+    if share_image {
+        show_image.then(|| observation.jpeg.clone()).flatten()
+    } else {
+        observation.jpeg.take().filter(|_| show_image)
+    }
+}
+
 #[tauri::command]
 async fn propose(
     window: WebviewWindow,
     app: AppHandle,
     request: Request,
     settings: Settings,
-) -> Result<Update, String> {
+) -> Result<PresentedUpdate, String> {
     require_main(&window)?;
     dismiss(&app);
     let task = Arc::new(Task::default());
@@ -162,10 +217,14 @@ async fn propose(
     {
         previous.stopped.store(true, Ordering::SeqCst);
     }
-    let image = settings.share_image && !matches!(settings.provider, Provider::Demo);
+    let share_image = settings.share_image && !matches!(settings.provider, Provider::Demo);
+    let show_image = settings.show_image;
     let target = request.window.clone();
     let (observation, planner) = tauri::async_runtime::spawn_blocking(move || {
-        Ok::<_, anyhow::Error>((Native.observe(&target, image)?, settings.planner()?))
+        Ok::<_, anyhow::Error>((
+            observe_for_panel(&target, show_image, share_image)?,
+            settings.planner()?,
+        ))
     })
     .await
     .map_err(error)?
@@ -176,7 +235,8 @@ async fn propose(
         Flow {
             run: Run::new(request),
             planner,
-            share_image: image,
+            share_image,
+            show_image,
         },
         observation,
         Status::Preview,
@@ -188,9 +248,10 @@ async fn advance(
     app: &AppHandle,
     task: &Arc<Task>,
     mut flow: Flow,
-    observation: Observation,
+    mut observation: Observation,
     status: Status,
-) -> Result<Update, String> {
+) -> Result<PresentedUpdate, String> {
+    let thumbnail = panel_thumbnail(&mut observation, flow.show_image, flow.share_image);
     let provider: &dyn skydive_brain::Planner = match &flow.planner {
         Some(p) => p,
         None => &Demo,
@@ -204,15 +265,24 @@ async fn advance(
     {
         Step::Proposal(pending) => pending,
         Step::Finished(status, note) => {
-            return Ok(Update {
+            return Ok(PresentedUpdate::new(Update {
                 proposal: None,
                 status,
                 step,
                 note,
-            });
+            }));
         }
     };
     let proposal = pending.proposal().clone();
+    let element_label = proposal.action.element().and_then(|id| {
+        observation.elements.iter().find(|e| e.id == id).map(|e| {
+            if e.label.is_empty() {
+                e.role.clone()
+            } else {
+                e.label.clone()
+            }
+        })
+    });
     let id = proposal.window.clone();
     let rect = proposal.rect;
     let (x, y) = tauri::async_runtime::spawn_blocking(move || Native.screen_position(&id, rect))
@@ -241,16 +311,28 @@ async fn advance(
     if proposal.needs_approval {
         *task.pending.lock().unwrap() = Some((pending, observation, flow));
     }
-    Ok(Update {
+    let mut presented = PresentedUpdate::new(Update {
         proposal: Some(proposal),
         status,
         step,
         note: None,
-    })
+    });
+    presented.element_label = element_label;
+    presented.thumbnail = thumbnail;
+    Ok(presented)
+}
+
+fn take_pending(task: &Task, id: &str) -> Result<(Pending, Observation, Flow), String> {
+    let mut pending = task.pending.lock().unwrap();
+    match pending.as_ref() {
+        Some((p, _, _)) if p.proposal().id == id => Ok(pending.take().unwrap()),
+        Some(_) => Err("This approval is no longer current".into()),
+        None => Err("No pending approval".into()),
+    }
 }
 
 #[tauri::command]
-async fn approve(window: WebviewWindow, app: AppHandle, id: String) -> Result<Update, String> {
+fn reject(window: WebviewWindow, app: AppHandle, id: String) -> Result<(), String> {
     require_main(&window)?;
     let task = app
         .state::<Session>()
@@ -259,79 +341,116 @@ async fn approve(window: WebviewWindow, app: AppHandle, id: String) -> Result<Up
         .unwrap()
         .clone()
         .ok_or("No pending task")?;
-    let (pending, observation, mut flow) = task
-        .pending
+    let (pending, _, mut flow) = take_pending(&task, &id)?;
+    flow.run.deny(pending).map_err(error)?;
+    dismiss(&app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn approve(
+    window: WebviewWindow,
+    app: AppHandle,
+    id: String,
+) -> Result<PresentedUpdate, String> {
+    require_main(&window)?;
+    let task = app
+        .state::<Session>()
+        .0
         .lock()
         .unwrap()
-        .take()
-        .ok_or("No pending approval")?;
-    if pending.proposal().id != id || task.stopped.load(Ordering::SeqCst) {
-        return Ok(Update {
+        .clone()
+        .ok_or("No pending task")?;
+    let (pending, observation, mut flow) = take_pending(&task, &id)?;
+    if task.stopped.load(Ordering::SeqCst) {
+        return Ok(PresentedUpdate::new(Update {
             proposal: None,
             status: Status::Stopped,
             step: flow.run.completed(),
             note: None,
-        });
+        }));
     }
     dismiss(&app);
     let app_handle = app.clone();
     let active = task.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || -> Result<_> {
-        let proposal = pending.proposal();
-        let label = Native
-            .windows()?
-            .into_iter()
-            .find(|w| w.id == proposal.window)
-            .context("Target window disappeared")?
-            .title;
-        let payload = match &proposal.action {
-            Action::TypeText { text, .. } | Action::SetValue { text, .. } => {
-                format!("\n\nExact replacement text:\n{text}")
+    let (flow, status, fresh, warning) =
+        tauri::async_runtime::spawn_blocking(move || -> Result<_> {
+            let proposal = pending.proposal();
+            let label = Native
+                .windows()?
+                .into_iter()
+                .find(|w| w.id == proposal.window)
+                .context("Target window disappeared")?
+                .title;
+            let payload = match &proposal.action {
+                Action::TypeText { text, .. } | Action::SetValue { text, .. } => {
+                    format!("\n\nExact replacement text:\n{text}")
+                }
+                _ => String::new(),
+            };
+            if !app_handle
+                .dialog()
+                .message(format!(
+                    "{}\n\nSelected window: {label}{payload}",
+                    proposal.action.intent()
+                ))
+                .title("Approve one openSkydive write")
+                .kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::OkCancel)
+                .blocking_show()
+            {
+                flow.run.deny(pending)?;
+                return Ok((flow, Status::Denied, None, None));
             }
-            _ => String::new(),
-        };
-        if !app_handle
-            .dialog()
-            .message(format!(
-                "{}\n\nSelected window: {label}{payload}",
-                proposal.action.intent()
-            ))
-            .title("Approve one openSkydive write")
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancel)
-            .blocking_show()
-        {
-            flow.run.deny(pending)?;
-            return Ok((flow, Status::Denied, None));
-        }
-        if active.stopped.load(Ordering::SeqCst) {
-            return Ok((flow, Status::Stopped, None));
-        }
-        let approval = pending.approve(&id, Instant::now())?;
-        let mut fresh = Native.apply(&approval, &observation, &active.stopped)?;
-        let status = flow.run.record(approval, &fresh)?;
-        if !active.stopped.load(Ordering::SeqCst)
-            && flow.share_image
-            && matches!(status, Status::Applied | Status::Verified)
-        {
-            fresh = Native.observe(&fresh.window, true)?;
-        }
-        Ok((flow, status, Some(fresh)))
-    })
-    .await
-    .map_err(error)?
-    .map_err(error)?;
-    let (flow, status, fresh) = result;
-    if let Some(fresh) = fresh {
-        advance(&app, &task, flow, fresh, status).await
-    } else {
-        Ok(Update {
+            if active.stopped.load(Ordering::SeqCst) {
+                return Ok((flow, Status::Stopped, None, None));
+            }
+            let approval = pending.approve(&id, Instant::now())?;
+            let mut fresh = Native.apply(&approval, &observation, &active.stopped)?;
+            let status = flow.run.record(approval, &fresh)?;
+            let mut warning = None;
+            if !active.stopped.load(Ordering::SeqCst)
+                && (flow.show_image || flow.share_image)
+                && matches!(status, Status::Applied | Status::Verified)
+            {
+                match observe_for_panel(&fresh.window, flow.show_image, flow.share_image) {
+                    Ok(with_image) => fresh = with_image,
+                    Err(err) => warning = Some(err.to_string()),
+                }
+            }
+            Ok((flow, status, Some(fresh), warning))
+        })
+        .await
+        .map_err(error)?
+        .map_err(error)?;
+    let step = flow.run.completed();
+    let finished = || {
+        PresentedUpdate::new(Update {
             proposal: None,
             status,
-            step: flow.run.completed(),
+            step,
             note: None,
         })
-    }
+    };
+    let thumbnail = fresh
+        .as_ref()
+        .and_then(|obs| obs.jpeg.clone())
+        .filter(|_| flow.show_image);
+    let mut presented = match (fresh, warning) {
+        (_, Some(warning)) => PresentedUpdate {
+            warning: Some(warning),
+            ..finished()
+        },
+        (Some(fresh), None) => advance(&app, &task, flow, fresh, status)
+            .await
+            .unwrap_or_else(|warning| PresentedUpdate {
+                warning: Some(warning),
+                ..finished()
+            }),
+        (None, None) => finished(),
+    };
+    presented.receipt = Some(ActionReceipt { status, thumbnail });
+    Ok(presented)
 }
 
 #[tauri::command]
@@ -381,6 +500,7 @@ fn main() {
             stop,
             propose,
             approve,
+            reject,
             reobserve
         ])
         .setup(|app| {
@@ -432,4 +552,28 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("Could not run openSkydive");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_thumbnails_and_provider_screenshots_are_independent() {
+        for show in [false, true] {
+            for share in [false, true] {
+                let mut observation = Observation {
+                    window: "window".into(),
+                    snapshot: "fresh".into(),
+                    width: 100,
+                    height: 80,
+                    elements: vec![],
+                    jpeg: Some("image".into()),
+                };
+                let thumbnail = panel_thumbnail(&mut observation, show, share);
+                assert_eq!(thumbnail.as_deref(), show.then_some("image"));
+                assert_eq!(observation.jpeg.as_deref(), share.then_some("image"));
+            }
+        }
+    }
 }
