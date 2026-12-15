@@ -27,15 +27,15 @@ connection carries JSON observations, action receipts, candidate actions and
 errors. An opted-in planning screenshot travels as a separate binary message
 referenced by the observation's `screen_sequence`. The header is a one-byte
 kind tag, float64 elapsed seconds and uint32 sequence (both big endian), then
-the payload. Kind 1 is JPEG; kinds 2 and 3 are reserved for 24 kHz mono PCM16
+the payload. Kind 1 is JPEG; kinds 2 and 3 carry 24 kHz mono PCM16
 little-endian input and output. Identical screenshots reuse the latest sequence;
 an observation with no reference cannot reuse an earlier picture. Model actions
 are parsed in the child and emitted one command per step as a newline-terminated
 `VERB {arguments}` line inside a JSON control message, for example
 `CLICK {"element":"button-id","intent":"Activate OK."}`. The desktop re-parses
-the line to a typed action and validates it
-again by the host. The host owns the task state machine and gate and is the
-only process that can post input. The control messages are independent of
+the line to a typed action and validates it again. The host owns the task state
+machine and gate; it is the only process that can post input. The control
+messages are independent of
 Freefall. Push-to-talk sends 24 kHz mono PCM16 in short binary frames to the
 child. The child uses OpenAI-compatible WAV transcription requests, including
 periodic snapshots for partial text; it is not a native streaming STT API.
@@ -50,7 +50,21 @@ the desktop captures the selected window every second, suppresses identical
 images, and keeps only the latest unsent frame. The child forwards frames
 even while a Live tool result is pending. Tool arguments become the same
 local line commands as other planners; the desktop gate controls execution
-and returns a receipt plus fresh observation. Push-to-talk remains on the
+and returns a receipt plus fresh observation. Live multiplexes planning,
+microphone input, playback and frames rather than locking the session while
+waiting for a tool call. Microphone capture is opt-in and defaults to muted.
+`cpal` converts the device input to 20 ms mono PCM16 chunks; OpenAI receives
+`input_audio_buffer.append`, Gemini receives `realtimeInput.audio`.
+The provider's server-side VAD handles endpointing. OpenAI audio deltas and
+Gemini inline PCM are relayed on the binary output stream; the desktop plays
+them through `cpal` with a bounded, resampled output queue.
+
+On a provider speech interruption or Gemini tool cancellation, the desktop
+marks the task stopped before delivering the interruption notification. The
+same stop flag is checked by the native executor; playback is silenced and
+unsent actions are revoked. An action already delivered to the OS is not
+reversible. The interrupted task and its connection end; an explicit new
+request starts a fresh task and provider session. Push-to-talk remains a
 separate OpenAI-compatible STT path.
 
 The platform trait isolates window listing, observation, revalidation and the
@@ -79,7 +93,7 @@ with optional typed `for_me`, `done`, `risky` and `stale` decisions. A
 provider can decline or raise risk; it cannot grant permission or downgrade
 the local policy. Exact local commands such as `show window`, `select all`,
 and `launch calculator` use no provider and go through the same gate.
-language; the brain parses complete bounded records and rejects unknown keys,
+The brain parses complete bounded records and rejects unknown keys,
 actions and malformed targets. Cancellation takes precedence over an
 in-flight proposal or stale approval. Preview is not execution.
 

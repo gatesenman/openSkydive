@@ -1,13 +1,13 @@
 # openSkydive
 
-A desktop guide that shows the next step in a window you choose. Guide teaches,
-Dry-run previews, and Drive can carry out narrowly scoped actions, asking first
-when the action is risky.
-Inspired by Freefall; this is an independent implementation.
+A floating desktop assistant for a window you choose. It can guide you,
+preview an action, or carry it out with local safety checks. The panel can
+collapse to Mini, and the companion cursor shows the destination before an
+action. Inspired by Freefall; this is an independent Rust/Tauri implementation.
 
 See [the design](docs/DESIGN.md) for the product and trust boundaries.
 
-## Run from source
+## Quick start
 
 Install stable Rust and Node.js 22 or later. On Windows, install the Visual
 Studio C++ Build Tools, Windows SDK, and WebView2. On macOS and Linux, see the
@@ -17,39 +17,70 @@ observation and Drive currently work only on Windows.
 ```sh
 cargo run -p openskydive -- doctor
 cargo run -p openskydive -- demo
-cargo build -p openskydive-desktop --bin openskydive-brain
 cd desktop
 npm ci
-npm run tauri dev
+npm run build
+cd ..
+cargo build -p openskydive-desktop --bins
 ```
 
-To test or build without the dev server, first run `npm run build` in
-`desktop` for the WebView assets. From the workspace root, run
-`cargo test --workspace` and
-`cargo run -p skydive-protocol --bin export -- --check` for generated bindings.
+On Windows, launch `target/debug/openskydive-desktop.exe`. Keep
+`openskydive-brain.exe` beside it. Choose **Offline demo** and select a fresh
+Calculator or a scratch Notepad window. Try `compute 12+30` or
+`type and select hello`.
 
-To run the Windows debug app, run `cargo build -p openskydive-desktop` after
-building the WebView assets. Keep `openskydive-brain.exe` beside
-`openskydive-desktop.exe`. The app starts the brain on demand and exchanges
-observations, planner actions and receipts over an authenticated loopback
-WebSocket v1. Native execution and approvals stay in the desktop process.
+## Architecture and modes
+
+The Tauri panel starts a Rust brain process for each task. An authenticated
+loopback WebSocket v1 carries observations, typed actions, receipts and
+binary media. Native execution and approvals stay in the desktop process.
+
+| Mode | Behavior |
+| --- | --- |
+| Guide | Highlights the next step for you to perform. |
+| Dry-run | Previews an operation without sending input. |
+| Background | Acts through Windows UI Automation only, with approval and no pointer or keyboard fallback. |
+| Drive | Runs low-risk steps automatically and asks inline before risky or unfamiliar actions. |
+
+Drive stops after at most eight actions. A provider's completion message is
+not proof that an arbitrary action had its intended effect.
+
+## Providers and voice
+
+| Provider | Input and replies |
+| --- | --- |
+| Offline demo | Local fixtures; no provider key needed. |
+| OpenAI-compatible | HTTP planning, hold-to-talk transcription with partial text, and optional provider speech. |
+| Anthropic / Gemini | HTTP planning; optional local Windows speech for task summaries. |
+| OpenAI Realtime / Gemini Live | Task-scoped WebSocket, optional selected-window frames, opt-in microphone and direct PCM playback. |
+
+Configure a model, optional base or WebSocket URL, and key in Settings. Keys
+are stored in the OS keychain. Live mic starts off; use the mic toggle to enable
+it. With an empty composer, send with the Live mic enabled to start listening
+for a spoken instruction. If the provider detects speech interrupting a
+response, playback and the current task stop; a new request starts a new
+session. Completed actions are not undone. Use headphones to avoid speaker
+feedback into the mic.
+
+## Windows shortcuts and verification
+
+| Shortcut | Effect |
+| --- | --- |
+| Ctrl+Shift+Space | Show or hide the panel. |
+| Hold Ctrl+Space | OpenAI-compatible push-to-talk; release to submit. |
+| Ctrl+Shift+Backspace or Esc twice | Stop the current task. |
+
+From the workspace root, run `cargo test --workspace` and
+`cargo run -p skydive-protocol --bin export -- --check` for Rust tests and
+generated bindings.
 Run `scripts/windows-e2e.ps1` in an interactive PowerShell session to open a
 disposable Notepad document, launch Calculator, exercise all four modes and
 both multi-step workflows with the offline planner, and launch the built app
-for visual review. Close any existing Calculator windows first. No provider
+for visual review. Use `-Profile debug` for the build above. Close any
+existing Calculator windows first. No provider
 credentials are needed. Select All uses UI Automation when the editor supports
 it. If Windows refuses to foreground a target for mouse or keyboard fallback,
 Drive stops rather than sending input to another window.
-
-Try `compute 12+30` in a fresh Calculator window or `type and select hello`
-in a disposable Notepad document. Drive runs low-risk actions automatically
-and asks inline before a risky or unfamiliar action. It stops after at most eight
-actions. The planner's completion message does not prove that an arbitrary
-action had its intended effect.
-
-Windows shortcuts: **Ctrl+Shift+Space** shows or hides the panel,
-**Ctrl+Space** holds the microphone with an OpenAI-compatible provider, and
-**Ctrl+Shift+Backspace** or **Escape twice** stops the task.
 
 To exercise voice input without a microphone on Windows, start the loopback
 fixture from the repository root:
