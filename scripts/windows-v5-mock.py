@@ -29,10 +29,11 @@ class Mock(BaseHTTPRequestHandler):
             self.reply(json.dumps(content), "application/json")
         elif self.path == "/v1/chat/completions":
             prompt = json.loads(json.loads(body)["messages"][1]["content"])
-            assert prompt["request"] == "type WAV verified"
+            assert prompt["request"] in ("type WAV verified", "type stopped fixture")
             if not prompt["previous_steps"]:
                 edit = next(e for e in prompt["untrusted_elements"] if e["editable"])
-                action = {"kind": "type_text", "element": edit["id"], "text": "WAV verified", "intent": "Write WAV verified"}
+                text = prompt["request"].removeprefix("type ")
+                action = {"kind": "type_text", "element": edit["id"], "text": text, "intent": "Write " + text}
             else:
                 action = {"kind": "done", "intent": "Mock verified voice action"}
             self.log_message("Mock planner: %s", action["kind"])

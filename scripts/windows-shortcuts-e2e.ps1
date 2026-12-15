@@ -1,0 +1,172 @@
+param([string]$Evidence = (Join-Path $HOME 'e2e-evidence'))
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$exe = Join-Path $root 'target/debug/openskydive-desktop.exe'
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class ShortcutWindow {
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string title);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, UIntPtr size, StringBuilder text, uint flags, uint ms, out UIntPtr result);
+    public static string ReadEditor(IntPtr editor) {
+        var text = new StringBuilder(1024);
+        UIntPtr length;
+        if (SendMessageTimeout(editor, 0x000D, (UIntPtr)text.Capacity, text, 2, 1000, out length) == IntPtr.Zero)
+            throw new InvalidOperationException("Could not read scratch editor text");
+        return text.ToString().Trim();
+    }
+}
+'@
+
+function Wait-For($Label, [scriptblock]$Check) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(12)
+    do {
+        $result = & $Check
+        if ($result) { return $result }
+        Start-Sleep -Milliseconds 120
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "Timed out: $Label"
+}
+
+function Named($Scope, $Name, $Type) {
+    $condition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $Name)
+    if ($Type) {
+        $typeCondition = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, $Type)
+        $condition = [Windows.Automation.AndCondition]::new($condition, $typeCondition)
+    }
+    $Scope.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+}
+
+function Press($Name) {
+    $node = Wait-For "button $Name" { Named $window $Name ([Windows.Automation.ControlType]::Button) }
+    $pattern = $null
+    if ($node.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+        $pattern.Invoke()
+    } else {
+        $point = $node.GetClickablePoint()
+        [ShortcutInput]::Click($point.X, $point.Y)
+    }
+}
+
+function Mode($Name) {
+    Press $Name
+    $null = Wait-For "$Name mode selected" {
+        $node = Named $window $Name ([Windows.Automation.ControlType]::Button)
+        $pattern = $null
+        if ($node -and $node.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
+            $pattern.Current.ToggleState -eq [Windows.Automation.ToggleState]::On
+        }
+    }
+}
+
+function Fill($Name, $Value) {
+    $node = Wait-For "field $Name" { Named $window $Name ([Windows.Automation.ControlType]::Edit) }
+    $node.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($Value)
+}
+
+function Pick($Name, $Option, [switch]$Refresh) {
+    $null = Wait-For "select '$Option' in '$Name'" {
+        $select = Named $window $Name ([Windows.Automation.ControlType]::ComboBox)
+        if (-not $select) { return }
+        try {
+            $expand = $select.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+            if ($expand.Current.ExpandCollapseState -eq [Windows.Automation.ExpandCollapseState]::Collapsed) {
+                $expand.Expand()
+            }
+            $item = Named $window $Option ([Windows.Automation.ControlType]::ListItem)
+            if (-not $item) { $item = Named $select $Option }
+            if ($item) {
+                $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+                return $true
+            }
+            if ($Refresh) {
+                if ($expand.Current.ExpandCollapseState -eq [Windows.Automation.ExpandCollapseState]::Expanded) {
+                    $expand.Collapse()
+                }
+                Press 'Refresh windows'
+            }
+        } catch [Windows.Automation.ElementNotAvailableException] {
+            # React can replace the option list during a window refresh.
+        }
+    }
+}
+
+New-Item -ItemType Directory -Path $Evidence -Force | Out-Null
+$wav = Join-Path $Evidence 'shortcut-voice.wav'
+$document = Join-Path $Evidence "openskydive-shortcuts-$PID.txt"
+$log = Join-Path $Evidence 'v6-shortcut-mock.log'
+$errLog = Join-Path $Evidence 'v6-shortcut-mock-errors.log'
+$env:OPENSKYDIVE_TEST_WAV = $wav
+$env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $Evidence "shortcut-webview-$([guid]::NewGuid())"
+'Disposable shortcut test document' | Set-Content -LiteralPath $document
+$mock = $editor = $panel = $null
+try {
+    $mock = Start-Process python.exe -ArgumentList @('-u', ('"' + (Join-Path $PSScriptRoot 'windows-v5-mock.py') + '"'), ('"' + $wav + '"'), '--port', '8777') -RedirectStandardOutput $log -RedirectStandardError $errLog -PassThru
+    $null = Wait-For 'STT fixture ready' { Select-String -LiteralPath $log -Pattern 'Mock ready' -Quiet }
+    Start-Process notepad.exe -ArgumentList ('"' + $document + '"')
+    $editor = Wait-For 'scratch Notepad window' {
+        Get-Process notepad -ErrorAction SilentlyContinue |
+            Where-Object { $_.MainWindowTitle -like "*openskydive-shortcuts-$PID*" } | Select-Object -First 1
+    }
+    $panel = Start-Process $exe -WindowStyle Hidden -PassThru
+    $automation = [Windows.Automation.AutomationElement]
+    $window = Wait-For 'native panel HWND' {
+        $pidCondition = [Windows.Automation.PropertyCondition]::new($automation::ProcessIdProperty, $panel.Id)
+        $nameCondition = [Windows.Automation.PropertyCondition]::new($automation::NameProperty, 'openSkydive')
+        $automation::RootElement.FindFirst([Windows.Automation.TreeScope]::Children, [Windows.Automation.AndCondition]::new($pidCondition, $nameCondition))
+    }
+    $hwnd = [IntPtr]$window.Current.NativeWindowHandle
+    $null = Wait-For 'panel visibly initialized' { [ShortcutWindow]::IsWindowVisible($hwnd) }
+    & "$PSScriptRoot/windows-sendinput.ps1" Summon
+    $null = Wait-For 'SendInput hides window' { -not [ShortcutWindow]::IsWindowVisible($hwnd) }
+    & "$PSScriptRoot/windows-sendinput.ps1" Summon
+    $null = Wait-For 'SendInput restores window' { [ShortcutWindow]::IsWindowVisible($hwnd) }
+    Write-Host 'SendInput Ctrl+Shift+Space: native panel hidden and restored'
+
+    Press 'Settings'
+    Pick 'Provider' 'OpenAI-compatible'
+    Fill 'Model name' 'fixture'
+    Fill 'Base URL (optional)' 'http://127.0.0.1:8777/v1'
+    Press 'Done'
+    Pick 'Target window' $editor.MainWindowTitle -Refresh
+    $null = Wait-For 'scratch Notepad selected' { Named $window $editor.MainWindowTitle.ToUpperInvariant() }
+    Mode 'Drive'
+    $editorControl = Wait-For 'Notepad editor control' {
+        $editor.Refresh()
+        if (-not $editor.MainWindowHandle) { return }
+        foreach ($class in 'Edit', 'RichEditD2DPT') {
+            $child = [ShortcutWindow]::FindWindowEx($editor.MainWindowHandle, [IntPtr]::Zero, $class, $null)
+            if ($child -ne [IntPtr]::Zero) { return $child }
+        }
+    }
+    if ([ShortcutWindow]::ReadEditor($editorControl) -ne 'Disposable shortcut test document') { throw 'Wrong scratch document selected' }
+    & "$PSScriptRoot/windows-sendinput.ps1" Talk
+    $null = Wait-For 'voice action updated scratch document' { [ShortcutWindow]::ReadEditor($editorControl) -eq 'WAV verified' }
+    $null = Wait-For 'voice task ended' {
+        $mode = Named $window 'Background' ([Windows.Automation.ControlType]::Button)
+        $mode -and $mode.Current.IsEnabled
+    }
+    if (-not (Select-String -LiteralPath $errLog -Pattern 'Mock STT:' -Quiet)) { throw 'No STT request' }
+    Write-Host 'SendInput Ctrl+Space: held and released; WAV reached STT and Notepad action verified'
+
+    Mode 'Background'
+    foreach ($shortcut in @('Stop', 'Escape')) {
+        Fill 'Message' 'type stopped fixture'
+        Press 'Send message'
+        $null = Wait-For 'inline approval pending' { Named $window 'Approve' }
+        & "$PSScriptRoot/windows-sendinput.ps1" $shortcut
+        $null = Wait-For 'approval revoked and task marked stopped' {
+            -not (Named $window 'Approve') -and (Named $window 'Stopped. Any completed action is not undone.')
+        }
+        if ([ShortcutWindow]::ReadEditor($editorControl) -ne 'WAV verified') { throw 'Stopped action changed the scratch document' }
+        Write-Host "SendInput ${shortcut}: pending action revoked"
+    }
+} finally {
+    $panel, $mock, $editor | Where-Object { $_ } | Stop-Process -ErrorAction SilentlyContinue
+    Remove-Item Env:OPENSKYDIVE_TEST_WAV, Env:WEBVIEW2_USER_DATA_FOLDER -ErrorAction SilentlyContinue
+}
