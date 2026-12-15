@@ -50,3 +50,24 @@ action had its intended effect.
 Windows shortcuts: **Ctrl+Shift+Space** shows or hides the panel,
 **Ctrl+Space** holds the microphone with an OpenAI-compatible provider, and
 **Ctrl+Shift+Backspace** or **Escape twice** stops the task.
+
+To exercise voice input without a microphone on Windows, start the loopback
+fixture from the repository root:
+
+```powershell
+python scripts/windows-v5-mock.py "$HOME/openskydive-test.wav"
+```
+
+In a separate PowerShell, build and launch the debug desktop and its companion:
+
+```powershell
+cargo build -p openskydive-desktop --bins
+$env:OPENSKYDIVE_TEST_WAV = "$HOME/openskydive-test.wav"
+Start-Process target/debug/openskydive-desktop.exe
+```
+
+Select OpenAI-compatible, model `fixture`, and base URL
+`http://127.0.0.1:8775/v1`. Select a scratch Notepad window in Drive, leave
+screen sharing off, and hold the full-panel or Mini mic for three seconds.
+The fixture transcribes the WAV and proposes writing `WAV verified` to
+Notepad. The WAV override is available only in debug builds.

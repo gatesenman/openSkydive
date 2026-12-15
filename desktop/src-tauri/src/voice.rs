@@ -269,6 +269,10 @@ async fn capture_and_transcribe(
     if *signal.borrow() != Signal::Listen {
         return Ok(String::new());
     }
+    #[cfg(debug_assertions)]
+    if let Some(path) = std::env::var_os("OPENSKYDIVE_TEST_WAV") {
+        return transcribe_fixture(app, id, &client, signal, std::path::Path::new(&path)).await;
+    }
     let (chunks, mut input) = mpsc::channel(450);
     let (drop_stream, finished) = oneshot::channel::<()>();
     let (started, ready) = oneshot::channel();
@@ -340,6 +344,71 @@ async fn capture_and_transcribe(
     }
     emit(app, id, "transcribing", String::new());
     client.transcript(true).await
+}
+
+#[cfg(debug_assertions)]
+async fn transcribe_fixture(
+    app: &AppHandle,
+    id: u64,
+    client: &BrainClient,
+    signal: &mut watch::Receiver<Signal>,
+    path: &std::path::Path,
+) -> Result<String> {
+    use std::io::Read;
+
+    let wav = tokio::task::spawn_blocking({
+        let path = path.to_owned();
+        move || -> Result<Vec<u8>> {
+            let mut wav = Vec::new();
+            std::fs::File::open(path)?
+                .take((44 + MAX_CHUNKS * CHUNK_BYTES + 1) as u64)
+                .read_to_end(&mut wav)?;
+            Ok(wav)
+        }
+    })
+    .await??;
+    let pcm = fixture_pcm(&wav)?;
+    emit(app, id, "listening", String::new());
+    let mut pace = tokio::time::interval(Duration::from_millis(20));
+    pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut endpoint = Endpoint::default();
+    for (index, frame) in pcm.chunks(CHUNK_BYTES).enumerate() {
+        tokio::select! {
+            biased;
+            _ = signal.wait_for(|value| *value != Signal::Listen) => break,
+            _ = pace.tick() => {}
+        }
+        client.audio(frame).await?;
+        if endpoint.push(frame) {
+            break;
+        }
+        if endpoint.spoken && (index + 1) % 65 == 0 {
+            if let Ok(text) = client.transcript(false).await {
+                if !text.is_empty() && *signal.borrow() == Signal::Listen {
+                    emit(app, id, "partial", text);
+                }
+            }
+        }
+    }
+    if !endpoint.spoken {
+        return Ok(String::new());
+    }
+    emit(app, id, "transcribing", String::new());
+    client.transcript(true).await
+}
+
+#[cfg(debug_assertions)]
+fn fixture_pcm(wav: &[u8]) -> Result<&[u8]> {
+    let pcm = wav.get(44..).context("Incomplete test WAV")?;
+    ensure!(
+        !pcm.is_empty() && pcm.len() <= MAX_CHUNKS * CHUNK_BYTES && pcm.len() % 2 == 0,
+        "Invalid test WAV length"
+    );
+    ensure!(
+        wav[..44] == openskydive_desktop::speech::wav(pcm)[..44],
+        "Test WAV must be canonical mono PCM16 at 24 kHz"
+    );
+    Ok(pcm)
 }
 
 fn microphone(
@@ -437,6 +506,16 @@ impl Converter {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(debug_assertions)]
+    #[test]
+    fn test_wav_requires_canonical_pcm() {
+        let pcm = [1, 2, 3, 4];
+        let mut wav = openskydive_desktop::speech::wav(&pcm);
+        assert_eq!(fixture_pcm(&wav).unwrap(), pcm);
+        wav[24] ^= 1;
+        assert!(fixture_pcm(&wav).is_err());
+        assert!(fixture_pcm(&wav[..42]).is_err());
+    }
     use super::*;
 
     #[test]
