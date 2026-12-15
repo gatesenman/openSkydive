@@ -23,10 +23,16 @@ to its ephemeral IPv4 loopback WebSocket at `/v1/session`. The versioned
 hello is bound to that child by one-time nonces shared over inherited pipes;
 the child loads provider credentials directly from the OS keychain. The
 connection carries JSON observations, action receipts, candidate actions and
-errors. Model actions are parsed in the child and deserialized and validated
+errors. An opted-in planning screenshot travels as a separate binary message
+referenced by the observation's `screen_sequence`. The header is a one-byte
+kind tag, float64 elapsed seconds and uint32 sequence (both big endian), then
+the payload. Kind 1 is JPEG; kinds 2 and 3 are reserved for 24 kHz mono PCM16
+little-endian input and output. Identical screenshots reuse the latest sequence;
+an observation with no reference cannot reuse an earlier picture. Model actions
+are parsed in the child and deserialized and validated
 again by the host. The host owns the task state machine and gate and is the
-only process that can post input. This first split does not carry live media
-or implement the Freefall wire format.
+only process that can post input. The control messages are independent of
+Freefall; continuous capture and audio transport are not active yet.
 
 The platform trait isolates window listing, observation, revalidation and the
 small input surface. Windows UI Automation is the first real accessibility

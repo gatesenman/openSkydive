@@ -1,16 +1,20 @@
 use crate::Settings;
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use skydive_brain::{Planner, Receipt};
-use skydive_protocol::{Action, Observation, Request, Status};
+use skydive_protocol::{
+    Action, Observation, Request, Status,
+    media::{Frame, Kind},
+};
 use std::{
     io::{BufRead, Write},
     net::Ipv4Addr,
     path::Path,
     process::Stdio,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
@@ -49,6 +53,8 @@ enum ClientEvent {
     Observe {
         request: Request,
         observation: Observation,
+        #[serde(default)]
+        screen_sequence: Option<u32>,
         receipts: Vec<WireReceipt>,
     },
 }
@@ -68,9 +74,15 @@ struct WireReceipt {
 }
 
 pub struct BrainClient {
-    wire: Mutex<WebSocketStream<MaybeTlsStream<TcpStream>>>,
+    wire: Mutex<ClientWire>,
     _stdin: ChildStdin,
     _child: Child,
+}
+
+struct ClientWire {
+    socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    clock: Instant,
+    last_screen: Option<(u32, String)>,
 }
 
 impl BrainClient {
@@ -134,7 +146,11 @@ impl BrainClient {
             "Brain handshake mismatch"
         );
         Ok(Self {
-            wire: Mutex::new(wire),
+            wire: Mutex::new(ClientWire {
+                socket: wire,
+                clock: Instant::now(),
+                last_screen: None,
+            }),
             _stdin: stdin,
             _child: child,
         })
@@ -154,11 +170,17 @@ impl Planner for BrainClient {
         history: &[Receipt],
     ) -> Result<Action> {
         let mut wire = self.wire.lock().await;
+        let mut observation = observation.clone();
+        let screen_sequence = match observation.jpeg.take() {
+            Some(jpeg) => Some(wire.send_screen(jpeg).await?),
+            None => None,
+        };
         send(
-            &mut wire,
+            &mut wire.socket,
             &ClientEvent::Observe {
                 request: request.clone(),
-                observation: observation.clone(),
+                observation,
+                screen_sequence,
                 receipts: history
                     .iter()
                     .map(|r| WireReceipt {
@@ -169,11 +191,36 @@ impl Planner for BrainClient {
             },
         )
         .await?;
-        match receive(&mut wire).await? {
+        match receive(&mut wire.socket).await? {
             BrainEvent::Command { action } => Ok(action),
             BrainEvent::Error { message } => bail!("{message}"),
             BrainEvent::Hello { .. } => bail!("Unexpected brain handshake"),
         }
+    }
+}
+
+impl ClientWire {
+    async fn send_screen(&mut self, jpeg: String) -> Result<u32> {
+        let sequence = match &self.last_screen {
+            Some((sequence, previous)) if previous == &jpeg => return Ok(*sequence),
+            Some((sequence, _)) => sequence
+                .checked_add(1)
+                .context("Screen sequence overflow")?,
+            None => 1,
+        };
+        let payload = STANDARD
+            .decode(&jpeg)
+            .context("Invalid observation JPEG encoding")?;
+        let bytes = Frame {
+            kind: Kind::ScreenJpeg,
+            timestamp: self.clock.elapsed().as_secs_f64(),
+            sequence,
+            payload: &payload,
+        }
+        .encode()?;
+        self.socket.send(Message::Binary(bytes.into())).await?;
+        self.last_screen = Some((sequence, jpeg));
+        Ok(sequence)
     }
 }
 
@@ -234,20 +281,45 @@ pub fn serve(runtime: tokio::runtime::Runtime) -> Result<()> {
         })
         .await??;
         drop(listener);
-        while let Ok(event) = receive(&mut wire).await {
+        let allow_screen = bootstrap.settings.share_image
+            && !matches!(bootstrap.settings.provider, crate::Provider::Demo);
+        let mut screen = None;
+        while let Some(message) = receive_message(&mut wire).await? {
+            let event: ClientEvent = match message {
+                Message::Text(data) => serde_json::from_str(data.as_str())?,
+                Message::Binary(data) => {
+                    let frame = Frame::decode(&data)?;
+                    ensure!(
+                        allow_screen && frame.kind == Kind::ScreenJpeg,
+                        "Unexpected media stream"
+                    );
+                    screen = Some(ScreenFrame::receive(frame, screen.as_ref())?);
+                    continue;
+                }
+                _ => bail!("Unexpected brain message frame"),
+            };
             let ClientEvent::Observe {
                 request,
                 mut observation,
+                screen_sequence,
                 receipts,
             } = event
             else {
                 bail!("Unexpected client handshake");
             };
-            if !bootstrap.settings.share_image
-                || matches!(bootstrap.settings.provider, crate::Provider::Demo)
-            {
-                observation.jpeg = None;
-            }
+            ensure!(
+                observation.jpeg.is_none(),
+                "Screen data must use binary framing"
+            );
+            observation.jpeg = screen_sequence
+                .map(|sequence| {
+                    screen
+                        .as_ref()
+                        .filter(|frame| frame.sequence == sequence)
+                        .map(|frame| frame.jpeg.clone())
+                        .context("Observation references an unavailable frame")
+                })
+                .transpose()?;
             let history: Vec<_> = receipts
                 .into_iter()
                 .map(|r| Receipt {
@@ -267,6 +339,26 @@ pub fn serve(runtime: tokio::runtime::Runtime) -> Result<()> {
     })
 }
 
+struct ScreenFrame {
+    sequence: u32,
+    timestamp: f64,
+    jpeg: String,
+}
+
+impl ScreenFrame {
+    fn receive(frame: Frame<'_>, previous: Option<&Self>) -> Result<Self> {
+        ensure!(
+            previous.is_none_or(|old| frame.sequence > old.sequence && frame.timestamp >= old.timestamp),
+            "Stale screen frame"
+        );
+        Ok(Self {
+            sequence: frame.sequence,
+            timestamp: frame.timestamp,
+            jpeg: STANDARD.encode(frame.payload),
+        })
+    }
+}
+
 async fn send<S: AsyncRead + AsyncWrite + Unpin>(
     wire: &mut WebSocketStream<S>,
     value: &impl Serialize,
@@ -279,12 +371,21 @@ async fn send<S: AsyncRead + AsyncWrite + Unpin>(
 async fn receive<S: AsyncRead + AsyncWrite + Unpin, T: DeserializeOwned>(
     wire: &mut WebSocketStream<S>,
 ) -> Result<T> {
+    match receive_message(wire).await? {
+        Some(Message::Text(data)) => Ok(serde_json::from_str(data.as_str())?),
+        None => bail!("Brain connection closed"),
+        _ => bail!("Unexpected brain message frame"),
+    }
+}
+
+async fn receive_message<S: AsyncRead + AsyncWrite + Unpin>(
+    wire: &mut WebSocketStream<S>,
+) -> Result<Option<Message>> {
     loop {
         match wire.next().await.transpose()? {
-            Some(Message::Text(data)) => return Ok(serde_json::from_str(data.as_str())?),
             Some(Message::Ping(_) | Message::Pong(_)) => wire.flush().await?,
-            Some(Message::Close(_)) | None => bail!("Brain connection closed"),
-            _ => bail!("Unexpected brain message frame"),
+            Some(Message::Close(_)) | None => return Ok(None),
+            frame => return Ok(frame),
         }
     }
 }
