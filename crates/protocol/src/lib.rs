@@ -243,4 +243,39 @@ mod tests {
         assert!(serde_json::from_str::<Action>(&extra).is_err());
         assert!(serde_json::from_str::<Action>(r#"{"kind":"shell","text":"hi"}"#).is_err());
     }
+
+    #[test]
+    fn drive_proposal_round_trips_with_chord_and_observation_identity() {
+        let wire = serde_json::json!({
+            "id": "approval", "mode": "drive", "window": "window", "snapshot": "frame",
+            "action": {"kind": "key_chord", "element": "editor", "intent": "Select all",
+                "chord": {"ctrl": true, "alt": false, "shift": false, "key": "a"}},
+            "rect": {"x": 4, "y": 8, "width": 300, "height": 60},
+            "needs_approval": true
+        });
+        let proposal: Proposal = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(proposal.snapshot, "frame");
+        assert_eq!(proposal.action.element(), Some("editor"));
+        assert_eq!(serde_json::to_value(proposal).unwrap(), wire);
+    }
+
+    #[test]
+    fn observation_round_trips_with_parent_bounds_and_optional_media() {
+        let wire = serde_json::json!({
+            "window": "window", "snapshot": "frame", "width": 500, "height": 400,
+            "elements": [
+                {"id": "group", "parent": null, "role": "group", "label": "Settings",
+                    "editable": false, "enabled": true, "value": null,
+                    "rect": {"x": 5, "y": 5, "width": 200, "height": 60}},
+                {"id": "edit", "parent": "group", "role": "edit", "label": "Editor",
+                    "editable": true, "enabled": true, "value": "你好",
+                    "rect": {"x": 6, "y": 6, "width": 150, "height": 20}}
+            ],
+            "jpeg": "AA=="
+        });
+        let frame: Observation = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(frame.elements[1].parent.as_deref(), Some("group"));
+        assert_eq!(frame.elements[1].value.as_deref(), Some("你好"));
+        assert_eq!(serde_json::to_value(frame).unwrap(), wire);
+    }
 }

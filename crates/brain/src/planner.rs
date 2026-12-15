@@ -542,13 +542,61 @@ mod tests {
                     headers.push_str(&header);
                 }
                 assert!(headers.lines().any(|line| line == key_header));
+                assert!(
+                    headers
+                        .lines()
+                        .any(|line| line == "accept: text/event-stream")
+                );
                 let mut body = vec![0; len];
                 reader.read_exact(&mut body).unwrap();
                 let body: Value = serde_json::from_slice(&body).unwrap();
                 let content = match vendor {
-                    Vendor::OpenAi => &body["messages"][1]["content"][0]["text"],
-                    Vendor::Anthropic => &body["messages"][0]["content"][0]["text"],
-                    Vendor::Gemini => &body["contents"][0]["parts"][0]["text"],
+                    Vendor::OpenAi => {
+                        assert_eq!(body["model"], "mock-model");
+                        assert_eq!(body["stream"], true);
+                        assert_eq!(
+                            body["messages"][0],
+                            json!({"role":"system","content":SYSTEM})
+                        );
+                        assert_eq!(body["messages"][1]["role"], "user");
+                        assert_eq!(
+                            body["messages"][1]["content"][1],
+                            json!({
+                                "type":"image_url","image_url":{"url":"data:image/jpeg;base64,AA=="}
+                            })
+                        );
+                        &body["messages"][1]["content"][0]["text"]
+                    }
+                    Vendor::Anthropic => {
+                        assert!(
+                            headers
+                                .lines()
+                                .any(|line| line == "anthropic-version: 2023-06-01")
+                        );
+                        assert_eq!(body["model"], "mock-model");
+                        assert_eq!(body["stream"], true);
+                        assert_eq!(body["system"], SYSTEM);
+                        assert_eq!(body["messages"][0]["role"], "user");
+                        assert_eq!(
+                            body["messages"][0]["content"][1],
+                            json!({
+                                "type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"AA=="}
+                            })
+                        );
+                        &body["messages"][0]["content"][0]["text"]
+                    }
+                    Vendor::Gemini => {
+                        assert_eq!(body["systemInstruction"]["parts"][0]["text"], SYSTEM);
+                        assert_eq!(body["generationConfig"]["maxOutputTokens"], 1024);
+                        assert_eq!(body["contents"][0]["role"], "user");
+                        assert_eq!(
+                            body["contents"][0]["parts"][1],
+                            json!({
+                                "inlineData":{"mimeType":"image/jpeg","data":"AA=="}
+                            })
+                        );
+                        &body["contents"][0]["parts"][0]["text"]
+                    }
                 };
                 let content: Value = serde_json::from_str(content.as_str().unwrap()).unwrap();
                 assert_eq!(content["request"], "mock request");
@@ -589,7 +637,7 @@ mod tests {
                 width: 100,
                 height: 200,
                 elements: vec![],
-                jpeg: None,
+                jpeg: Some("AA==".into()),
             };
             let step = client
                 .next(
@@ -606,6 +654,136 @@ mod tests {
                 step.unwrap(),
                 serde_json::from_str::<Action>(ACTION).unwrap()
             );
+        }
+    }
+
+    #[test]
+    fn jsonl_can_finish_an_unterminated_line_split_inside_utf8() {
+        let encoded = json!({"choices":[{"delta":{"content":
+            r#"{"kind":"done","intent":"已完成"}"#}}]});
+        let event = format!("data: {encoded}");
+        let mut decoder = StreamDecoder::new(Vendor::OpenAi);
+        for byte in event.as_bytes() {
+            decoder.push(&[*byte]).unwrap();
+        }
+        assert_eq!(
+            decoder.finish().unwrap(),
+            Action::Done {
+                intent: "已完成".into()
+            }
+        );
+    }
+
+    #[test]
+    fn jsonl_rejects_truncated_malformed_unknown_and_empty_actions() {
+        for (fragment, expected) in [
+            (r#"{"kind":"done","#, "Invalid typed action from provider"),
+            (
+                r#"{"kind":,"intent":"oops"}"#,
+                "Invalid typed action from provider",
+            ),
+            (
+                r#"{"kind":"unknown","intent":"oops"}"#,
+                "Invalid typed action from provider",
+            ),
+            (" \n\r\n", "Provider did not propose an action"),
+        ] {
+            let mut decoder = StreamDecoder::new(Vendor::Anthropic);
+            let event = json!({"delta":{"text":fragment}});
+            decoder
+                .push(format!("data: {event}\n\n").as_bytes())
+                .unwrap();
+            assert_eq!(decoder.finish().unwrap_err().to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn decoder_rejects_bad_sse_json_and_oversized_action() {
+        let mut decoder = StreamDecoder::new(Vendor::Gemini);
+        assert_eq!(
+            decoder.push(b"data: {broken}\n\n").unwrap_err().to_string(),
+            "Invalid provider stream event"
+        );
+        let mut decoder = StreamDecoder::new(Vendor::OpenAi);
+        let event = json!({"choices":[{"delta":{"content":"x".repeat(16385)}}]});
+        assert_eq!(
+            decoder
+                .push(format!("data: {event}\n\n").as_bytes())
+                .unwrap_err()
+                .to_string(),
+            "Provider action exceeds size limit"
+        );
+    }
+
+    #[tokio::test]
+    async fn all_http_adapters_surface_status_and_sse_errors_without_response_details() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        let observation = Observation {
+            window: "window".into(),
+            snapshot: "frame".into(),
+            width: 100,
+            height: 100,
+            elements: vec![],
+            jpeg: None,
+        };
+        let request = Request {
+            mode: skydive_protocol::Mode::Drive,
+            window: "window".into(),
+            request: "test".into(),
+        };
+        for vendor in [Vendor::OpenAi, Vendor::Anthropic, Vendor::Gemini] {
+            for (status, payload, error) in [
+                (
+                    "429 Too Many Requests",
+                    "server response details",
+                    "Provider returned HTTP 429 Too Many Requests",
+                ),
+                (
+                    "200 OK",
+                    "data: {\"error\":{\"message\":\"server response details\"}}\n\n",
+                    "Provider reported a stream error",
+                ),
+            ] {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let addr = listener.local_addr().unwrap();
+                let server = std::thread::spawn(move || {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    let mut reader = BufReader::new(&mut socket);
+                    let mut len = 0;
+                    loop {
+                        let mut line = String::new();
+                        assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                        if line == "\r\n" {
+                            break;
+                        }
+                        if let Some(value) =
+                            line.to_ascii_lowercase().strip_prefix("content-length:")
+                        {
+                            len = value.trim().parse().unwrap();
+                        }
+                    }
+                    reader.read_exact(&mut vec![0; len]).unwrap();
+                    write!(socket,
+                        "HTTP/1.1 {status}\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                        payload.len()
+                    ).unwrap();
+                });
+                let client = HttpPlanner::new(
+                    vendor,
+                    &format!("http://{addr}/"),
+                    "mock-model".into(),
+                    Some("mock-key"),
+                )
+                .unwrap();
+                let result = client.plan(&request, &observation).await;
+                server.join().unwrap();
+                assert_eq!(result.unwrap_err().to_string(), error);
+            }
         }
     }
 }

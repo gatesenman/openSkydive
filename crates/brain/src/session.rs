@@ -90,4 +90,14 @@ impl Run {
         self.history.push(Receipt { intent, status });
         Ok(status)
     }
+
+    pub fn deny(&mut self, pending: Pending) -> Result<()> {
+        ensure!(
+            self.awaiting.as_ref() == Some(pending.proposal()),
+            "Denial does not match the pending step"
+        );
+        self.awaiting = None;
+        self.last_status = Some(Status::Denied);
+        Ok(())
+    }
 }

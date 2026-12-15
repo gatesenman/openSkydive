@@ -560,4 +560,134 @@ mod tests {
         frame.elements[0].rect.x = u32::MAX;
         assert!(prepare(Mode::DryRun, &frame, command("line"), Instant::now()).is_err());
     }
+
+    #[test]
+    fn window_actions_also_require_drive_approval() {
+        for action in [
+            Action::FocusWindow {
+                intent: String::new(),
+            },
+            Action::LaunchApp {
+                app: LocalApp::Notepad,
+                intent: String::new(),
+            },
+        ] {
+            for mode in [Mode::Guide, Mode::DryRun, Mode::Drive] {
+                let pending =
+                    prepare(mode, &observation(), action.clone(), Instant::now()).unwrap();
+                let id = pending.proposal().id.clone();
+                assert_eq!(
+                    pending.approve(&id, Instant::now()).is_ok(),
+                    mode == Mode::Drive
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn session_refuses_an_id_that_disappeared_between_steps() {
+        struct OldId;
+        #[async_trait::async_trait]
+        impl Planner for OldId {
+            async fn plan(&self, _: &Request, _: &Observation) -> Result<Action> {
+                Ok(Action::Click {
+                    element: "editor".into(),
+                    intent: String::new(),
+                })
+            }
+        }
+        let mut frame = observation();
+        let mut run = Run::new(request(Mode::Drive, "click again"));
+        let stopped = std::sync::atomic::AtomicBool::new(false);
+        let Step::Proposal(pending) = run.next(&frame, &OldId, &stopped).await.unwrap() else {
+            panic!("expected initial proposal")
+        };
+        let id = pending.proposal().id.clone();
+        let approved = pending.approve(&id, Instant::now()).unwrap();
+        frame.elements[0].id = "replacement".into();
+        frame.snapshot = "new-frame".into();
+        assert_eq!(run.record(approved, &frame).unwrap(), Status::Applied);
+        assert_eq!(
+            run.next(&frame, &OldId, &stopped)
+                .await
+                .err()
+                .unwrap()
+                .to_string(),
+            "Element is missing from the observation"
+        );
+        assert_eq!(run.completed(), 1);
+    }
+
+    #[test]
+    fn instant_command_requires_an_exact_phrase_and_one_editor() {
+        let mut frame = observation();
+        assert!(instant("show editor and type", &frame).unwrap().is_none());
+        assert!(matches!(
+            instant("  SHOW Editor  ", &frame).unwrap(),
+            Some(Action::Highlight { target: Target::Element { id }, .. }) if id == "editor"
+        ));
+        let mut second = frame.elements[0].clone();
+        second.id = "second".into();
+        frame.elements.push(second);
+        assert_eq!(
+            instant("show editor", &frame).unwrap_err().to_string(),
+            "Multiple editable fields; target is ambiguous"
+        );
+        frame.elements.clear();
+        assert_eq!(
+            instant("show editor", &frame).unwrap_err().to_string(),
+            "No editable field was found"
+        );
+    }
+
+    #[tokio::test]
+    async fn rejected_approval_terminates_the_run_without_a_receipt_or_replan() {
+        struct Never;
+        #[async_trait::async_trait]
+        impl Planner for Never {
+            async fn plan(&self, _: &Request, _: &Observation) -> Result<Action> {
+                panic!("model called after denial")
+            }
+        }
+        let request = request(Mode::Drive, "type hello");
+        let mut run = Run::new(request.clone());
+        let frame = observation();
+        let stopped = std::sync::atomic::AtomicBool::new(false);
+        let Step::Proposal(pending) = run.next(&frame, &Demo, &stopped).await.unwrap() else {
+            panic!("expected approval")
+        };
+        let different = plan(request, &frame, &Demo).await.unwrap();
+        assert!(run.deny(different).is_err());
+        run.deny(pending).unwrap();
+        assert!(matches!(
+            run.next(&frame, &Never, &stopped).await.unwrap(),
+            Step::Finished(Status::Denied, None)
+        ));
+        assert_eq!(run.completed(), 0);
+    }
+
+    #[tokio::test]
+    async fn stop_requested_during_planning_suppresses_the_proposal() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct StopsDuringPlan<'a>(&'a AtomicBool);
+        #[async_trait::async_trait]
+        impl Planner for StopsDuringPlan<'_> {
+            async fn plan(&self, _: &Request, _: &Observation) -> Result<Action> {
+                self.0.store(true, Ordering::SeqCst);
+                Ok(Action::Click {
+                    element: "editor".into(),
+                    intent: String::new(),
+                })
+            }
+        }
+        let stopped = AtomicBool::new(false);
+        let mut run = Run::new(request(Mode::Drive, "click editor"));
+        assert!(matches!(
+            run.next(&observation(), &StopsDuringPlan(&stopped), &stopped)
+                .await
+                .unwrap(),
+            Step::Finished(Status::Stopped, None)
+        ));
+        assert_eq!(run.completed(), 0);
+    }
 }

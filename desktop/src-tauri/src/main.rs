@@ -301,6 +301,7 @@ async fn approve(window: WebviewWindow, app: AppHandle, id: String) -> Result<Up
             .buttons(MessageDialogButtons::OkCancel)
             .blocking_show()
         {
+            flow.run.deny(pending)?;
             return Ok((flow, Status::Denied, None));
         }
         if active.stopped.load(Ordering::SeqCst) {

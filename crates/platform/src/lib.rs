@@ -56,3 +56,58 @@ pub fn require_drive(approval: &Approved, initial: &Observation) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use skydive_brain::{Demo, plan};
+    use skydive_protocol::{Element, Mode, Request};
+    use std::time::Instant;
+
+    #[tokio::test]
+    async fn native_gate_rejects_approval_on_a_different_frame_or_window() {
+        let initial = Observation {
+            window: "target".into(),
+            snapshot: "approved-frame".into(),
+            width: 100,
+            height: 100,
+            jpeg: None,
+            elements: vec![Element {
+                id: "editor".into(),
+                parent: None,
+                role: "edit".into(),
+                label: "Editor".into(),
+                enabled: true,
+                editable: true,
+                rect: Rect {
+                    x: 0,
+                    y: 0,
+                    width: 20,
+                    height: 20,
+                },
+                value: None,
+            }],
+        };
+        let pending = plan(
+            Request {
+                mode: Mode::Drive,
+                window: initial.window.clone(),
+                request: "type hello".into(),
+            },
+            &initial,
+            &Demo,
+        )
+        .await
+        .unwrap();
+        let id = pending.proposal().id.clone();
+        let approval = pending.approve(&id, Instant::now()).unwrap();
+
+        assert!(require_drive(&approval, &initial).is_ok());
+        let mut later = initial.clone();
+        later.snapshot = "later-frame".into();
+        assert!(require_drive(&approval, &later).is_err());
+        let mut unrelated = initial;
+        unrelated.window = "other-window".into();
+        assert!(require_drive(&approval, &unrelated).is_err());
+    }
+}
