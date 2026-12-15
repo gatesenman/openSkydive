@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { Bot, LockKeyhole, Moon, Settings2, Shield, Sun, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { defaults, providers, type Provider, type Settings, type Theme } from "./workspace-state";
+import { defaults, isLive, providers, type Provider, type Settings, type Theme } from "./workspace-state";
 
 export function SettingsDialog({ settings, setSettings, theme, setTheme, close }: {
   settings: Settings; setSettings: (settings: Settings) => void;
@@ -57,7 +57,7 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, close }
               {settings.provider === "demo" ? <p>The offline demo runs locally and doesn’t need an API key.</p> : <>
                 <label htmlFor="model">Model name</label>
                 <input className="field" id="model" value={settings.model} onChange={event => setSettings({ ...settings, model: event.target.value })} />
-                <label htmlFor="endpoint">Base URL <span className="muted">(optional)</span></label>
+                <label htmlFor="endpoint">{isLive(settings.provider) ? "WebSocket URL" : "Base URL"} <span className="muted">(optional)</span></label>
                 <input className="field" id="endpoint" value={settings.endpoint} placeholder="Use provider default" onChange={event => {
                   setSecret(""); setNotice(""); setSettings({ ...settings, endpoint: event.target.value });
                 }} />
@@ -77,7 +77,7 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, close }
               <input type="checkbox" checked={settings.show_image} onChange={event => setSettings({ ...settings, show_image: event.target.checked })} />
             </label>
             {settings.provider !== "demo" && <>
-              <label className="switch-row"><span><strong>Share screenshots with the provider</strong><small>Separately allow the provider to receive an image of the selected window.</small></span>
+              <label className="switch-row"><span><strong>Share screenshots with the provider</strong><small>{isLive(settings.provider) ? "Continuously send changed images of the selected window during a Live task." : "Separately allow the provider to receive an image of the selected window."}</small></span>
                 <input type="checkbox" checked={settings.share_image} onChange={event => setSettings({ ...settings, share_image: event.target.checked })} />
               </label>
               <p>Cloud planners receive your request and the selected window’s accessibility labels and values.</p>

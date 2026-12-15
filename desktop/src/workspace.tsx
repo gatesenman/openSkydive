@@ -8,7 +8,7 @@ import { usePerception } from "./perception";
 import type { Mode } from "./protocol";
 import { SettingsDialog } from "./settings";
 import { useVoice } from "./voice";
-import { defaults, finishTurn, loadSettings, modelLabel, modes, providers, receiveUpdate, runsAutomatically, statusMessage } from "./workspace-state";
+import { defaults, finishTurn, isLive, loadSettings, modelLabel, modes, providers, receiveUpdate, runsAutomatically, statusMessage } from "./workspace-state";
 import type { PanelUpdate, Provider, TargetWindow, Theme, Turn } from "./workspace-state";
 
 const avatar = new URL("../icon.svg", import.meta.url).href;
@@ -227,6 +227,7 @@ export function Workspace() {
             </div>
           </form>
           <div className="watch-control">
+            {locked && isLive(settings.provider) && settings.share_image && <span><Eye size={13} /> Sharing selected window with Live</span>}
             {perception.frame && <img src={`data:image/jpeg;base64,${perception.frame}`} alt="Live preview of the selected window" />}
             <button type="button" aria-pressed={perception.enabled} disabled={!target} onClick={() => {
               if (perception.enabled) perception.stop();

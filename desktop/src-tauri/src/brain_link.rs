@@ -1,4 +1,5 @@
 use crate::Settings;
+use crate::live::Live;
 use crate::speech::{MAX_CAPTURE_BYTES, MAX_VOICE_BYTES, Speech};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
@@ -21,7 +22,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
     process::{Child, ChildStdin, Command},
-    sync::Mutex,
+    sync::{Mutex, watch},
     time::timeout,
 };
 use tokio_tungstenite::{
@@ -96,6 +97,7 @@ struct WireReceipt {
 
 pub struct BrainClient {
     wire: Mutex<ClientWire>,
+    screen: watch::Sender<Option<String>>,
     _stdin: ChildStdin,
     _child: Child,
 }
@@ -174,9 +176,30 @@ impl BrainClient {
                 last_screen: None,
                 audio_sequence: 0,
             }),
+            screen: watch::channel(None).0,
             _stdin: stdin,
             _child: child,
         })
+    }
+
+    pub async fn offer_live_screen(&self, jpeg: String) -> Result<()> {
+        self.screen.send_replace(Some(jpeg));
+        if let Ok(mut wire) = self.wire.try_lock() {
+            self.flush_live_screen(&mut wire).await?;
+        }
+        Ok(())
+    }
+
+    async fn flush_live_screen(&self, wire: &mut ClientWire) -> Result<()> {
+        let mut frame = None;
+        self.screen.send_if_modified(|current| {
+            frame = current.take();
+            frame.is_some()
+        });
+        if let Some(frame) = frame {
+            wire.send_screen(frame).await?;
+        }
+        Ok(())
     }
 
     pub async fn start_voice(&self) -> Result<()> {
@@ -274,6 +297,8 @@ impl Planner for BrainClient {
         history: &[Receipt],
     ) -> Result<Candidate> {
         let mut wire = self.wire.lock().await;
+        let mut camera = self.screen.subscribe();
+        self.flush_live_screen(&mut wire).await?;
         let mut observation = observation.clone();
         let screen_sequence = match observation.jpeg.take() {
             Some(jpeg) => Some(wire.send_screen(jpeg).await?),
@@ -295,7 +320,13 @@ impl Planner for BrainClient {
             },
         )
         .await?;
-        match receive(&mut wire.socket).await? {
+        let reply = loop {
+            tokio::select! {
+                reply = receive(&mut wire.socket) => break reply?,
+                _ = camera.changed() => self.flush_live_screen(&mut wire).await?,
+            }
+        };
+        match reply {
             BrainEvent::Command { line, decision } => Ok(Candidate {
                 action: command::decode(&line).context("Invalid brain command")?,
                 decision,
@@ -343,7 +374,9 @@ pub fn serve(runtime: tokio::runtime::Runtime) -> Result<()> {
     drop(stdin);
     runtime.block_on(async {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-        let planner = bootstrap.settings.planner()?;
+        let planner = (!bootstrap.settings.provider.is_live())
+            .then(|| bootstrap.settings.planner())
+            .transpose()?;
         println!("{}", listener.local_addr()?.port());
         std::io::stdout().flush()?;
         let mut wire = timeout(STARTUP, async {
@@ -388,6 +421,15 @@ pub fn serve(runtime: tokio::runtime::Runtime) -> Result<()> {
         })
         .await??;
         drop(listener);
+        let live = if bootstrap.settings.provider.is_live() {
+            match Live::connect(&bootstrap.settings).await {
+                Ok(live) => Some(live),
+                Err(error) => {
+                    send(&mut wire, &brain_error(error)).await?;
+                    return Ok(());
+                }
+            }
+        } else { None };
         let allow_screen = bootstrap.settings.share_image
             && !matches!(bootstrap.settings.provider, crate::Provider::Demo);
         let mut screen = None;
@@ -398,9 +440,7 @@ pub fn serve(runtime: tokio::runtime::Runtime) -> Result<()> {
                 Message::Binary(data) => {
                     let frame = Frame::decode(&data)?;
                     match frame.kind {
-                        Kind::ScreenJpeg if allow_screen => {
-                            screen = Some(ScreenFrame::receive(frame, screen.as_ref())?)
-                        }
+                        Kind::ScreenJpeg if allow_screen => update_screen(&mut screen, frame, live.as_ref()).await?,
                         Kind::AudioIn => voice
                             .as_mut()
                             .context("Audio frame outside a capture")?
@@ -498,10 +538,29 @@ pub fn serve(runtime: tokio::runtime::Runtime) -> Result<()> {
                     status: r.status,
                 })
                 .collect();
-            let response = match planner
-                .candidate(&request, &observation, &history)
-                .await
-                .and_then(|candidate| {
+            let candidate = if let Some(live) = &live {
+                let plan = live.candidate(&request, &observation, &history);
+                tokio::pin!(plan);
+                loop {
+                    tokio::select! {
+                        candidate = &mut plan => break candidate,
+                        frame = receive_message(&mut wire) => {
+                            match frame? {
+                                Some(Message::Binary(bytes)) if allow_screen => {
+                                    let frame = Frame::decode(&bytes)?;
+                                    ensure!(frame.kind == Kind::ScreenJpeg, "Unexpected media during a Live action");
+                                    update_screen(&mut screen, frame, Some(live)).await?;
+                                }
+                                None => return Ok(()),
+                                _ => bail!("Unexpected control during a Live action"),
+                            }
+                        }
+                    }
+                }
+            } else {
+                planner.as_ref().context("Missing planner")?.candidate(&request, &observation, &history).await
+            };
+            let response = match candidate.and_then(|candidate| {
                     let line = command::encode(&candidate.action)
                         .context("Cannot encode brain command")?;
                     Ok(BrainEvent::Command {
@@ -516,6 +575,19 @@ pub fn serve(runtime: tokio::runtime::Runtime) -> Result<()> {
         }
         Ok(())
     })
+}
+
+async fn update_screen(
+    screen: &mut Option<ScreenFrame>,
+    frame: Frame<'_>,
+    live: Option<&Live>,
+) -> Result<()> {
+    let updated = ScreenFrame::receive(frame, screen.as_ref())?;
+    if let Some(live) = live {
+        live.screen(&updated.jpeg).await?;
+    }
+    *screen = Some(updated);
+    Ok(())
 }
 
 fn brain_error(error: anyhow::Error) -> BrainEvent {

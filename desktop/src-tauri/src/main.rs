@@ -30,16 +30,17 @@ struct Task {
 impl Task {
     fn cancel(&self) {
         self.stopped.store(true, Ordering::SeqCst);
-        self.cancelled.notify_one();
+        self.cancelled.notify_waiters();
     }
 
     async fn until_cancelled<T>(&self, future: impl std::future::Future<Output = T>) -> Option<T> {
+        let cancelled = self.cancelled.notified();
         if self.stopped.load(Ordering::SeqCst) {
             return None;
         }
         tokio::select! {
             biased;
-            _ = self.cancelled.notified() => None,
+            _ = cancelled => None,
             result = future => Some(result),
         }
     }
@@ -47,7 +48,8 @@ impl Task {
 
 struct Flow {
     run: Run,
-    planner: BrainClient,
+    planner: Arc<BrainClient>,
+    live: bool,
     share_image: bool,
     show_image: bool,
 }
@@ -232,6 +234,7 @@ async fn propose(
         dismiss(&app);
     }
     let share_image = settings.share_image && !matches!(settings.provider, Provider::Demo);
+    let live = settings.provider.is_live();
     let show_image = settings.show_image;
     let target = request.window.clone();
     let app_handle = app.clone();
@@ -250,12 +253,23 @@ async fn propose(
         .await
         .ok_or("Task was stopped")?
         .map_err(error)?;
+    let planner = Arc::new(planner);
+    if live && share_image {
+        if let Some(image) = observation.jpeg.as_ref() {
+            planner
+                .offer_live_screen(image.clone())
+                .await
+                .map_err(error)?;
+        }
+        start_live_screen(&task, &planner, request.window.clone());
+    }
     advance(
         &app,
         &task,
         Flow {
             run: Run::new(request),
             planner,
+            live,
             share_image,
             show_image,
         },
@@ -263,6 +277,38 @@ async fn propose(
         Status::Preview,
     )
     .await
+}
+
+fn start_live_screen(task: &Arc<Task>, planner: &Arc<BrainClient>, target: String) {
+    let task = Arc::downgrade(task);
+    let planner = Arc::downgrade(planner);
+    tauri::async_runtime::spawn(async move {
+        let mut ticks = tokio::time::interval(std::time::Duration::from_secs(1));
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut previous = None;
+        loop {
+            ticks.tick().await;
+            if planner.strong_count() == 0 {
+                break;
+            }
+            let Some(task) = task.upgrade() else { break };
+            let target = target.clone();
+            let capture = async {
+                let captured =
+                    tauri::async_runtime::spawn_blocking(move || Native.capture_window(&target))
+                        .await??;
+                if previous.as_ref() != Some(&captured) {
+                    let planner = planner.upgrade().context("Live session ended")?;
+                    planner.offer_live_screen(captured.clone()).await?;
+                    previous = Some(captured);
+                }
+                Ok::<_, anyhow::Error>(())
+            };
+            if !matches!(task.until_cancelled(capture).await, Some(Ok(()))) {
+                break;
+            }
+        }
+    });
 }
 
 async fn advance(
@@ -273,9 +319,15 @@ async fn advance(
     status: Status,
 ) -> Result<PresentedUpdate, String> {
     let thumbnail = panel_thumbnail(&mut observation, flow.show_image, flow.share_image);
+    if flow.live {
+        observation.jpeg = None;
+    }
     let step = flow.run.completed();
     let next = task
-        .until_cancelled(flow.run.next(&observation, &flow.planner, &task.stopped))
+        .until_cancelled(
+            flow.run
+                .next(&observation, flow.planner.as_ref(), &task.stopped),
+        )
         .await
         .unwrap_or(Ok(Step::Finished(Status::Stopped, None)))
         .map_err(error)?;

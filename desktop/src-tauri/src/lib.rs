@@ -1,4 +1,5 @@
 pub mod brain_link;
+mod live;
 pub mod speech;
 
 use anyhow::Result;
@@ -12,6 +13,14 @@ pub enum Provider {
     OpenAi,
     Anthropic,
     Gemini,
+    OpenAiRealtime,
+    GeminiLive,
+}
+
+impl Provider {
+    pub fn is_live(self) -> bool {
+        matches!(self, Self::OpenAiRealtime | Self::GeminiLive)
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -31,6 +40,8 @@ impl Settings {
             Provider::OpenAi => "openai",
             Provider::Anthropic => "anthropic",
             Provider::Gemini => "gemini",
+            Provider::OpenAiRealtime => "openai-realtime",
+            Provider::GeminiLive => "gemini-live",
         };
         Ok(keyring::Entry::new(
             "openSkydive",
@@ -44,6 +55,7 @@ impl Settings {
             Provider::OpenAi => Vendor::OpenAi,
             Provider::Anthropic => Vendor::Anthropic,
             Provider::Gemini => Vendor::Gemini,
+            _ => anyhow::bail!("Live providers require a session"),
         };
         let key = self.key()?;
         Ok(Box::new(HttpPlanner::new(

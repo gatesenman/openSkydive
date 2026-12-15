@@ -4,6 +4,147 @@ use skydive_protocol::{Action, Element, Mode, Observation, Rect, Request, Status
 
 #[cfg(windows)]
 #[tokio::test(flavor = "current_thread")]
+async fn both_live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::{Value, json};
+    use skydive_brain::{Run, Step};
+    use std::{
+        sync::atomic::AtomicBool,
+        time::{Duration, Instant},
+    };
+    use tokio::{
+        net::{TcpListener, TcpStream},
+        sync::oneshot,
+        time::timeout,
+    };
+    use tokio_tungstenite::{WebSocketStream, accept_async, tungstenite::Message};
+
+    async fn read(socket: &mut WebSocketStream<TcpStream>) -> Value {
+        let message = socket.next().await.unwrap().unwrap();
+        serde_json::from_str(message.to_text().unwrap()).unwrap()
+    }
+
+    async fn send(socket: &mut WebSocketStream<TcpStream>, value: Value) {
+        socket
+            .send(Message::Text(value.to_string().into()))
+            .await
+            .unwrap();
+    }
+
+    fn call(openai: bool, id: &str, line: &str) -> Value {
+        if openai {
+            json!({"type":"response.function_call_arguments.done","call_id":id,"name":"propose_action","arguments":json!({"line":line}).to_string()})
+        } else {
+            json!({"toolCall":{"functionCalls":[{"id":id,"name":"propose_action","args":{"line":line}}]}})
+        }
+    }
+
+    for (provider, openai) in [
+        (Provider::OpenAiRealtime, true),
+        (Provider::GeminiLive, false),
+    ] {
+        timeout(Duration::from_secs(12), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("ws://{}/mock", listener.local_addr().unwrap());
+            let (ready, planning) = oneshot::channel();
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = accept_async(stream).await.unwrap();
+                let setup = read(&mut socket).await;
+                if openai {
+                    assert_eq!(setup["type"], "session.update");
+                    send(&mut socket, json!({"type":"session.updated"})).await;
+                } else {
+                    assert_eq!(setup["setup"]["model"], "models/mock");
+                    send(&mut socket, json!({"setupComplete":{}})).await;
+                }
+                let initial = read(&mut socket).await;
+                assert!(initial.to_string().contains("/9j/2Q=="));
+                let context = read(&mut socket).await;
+                assert!(context.to_string().contains("type and select hello"));
+                if openai {
+                    assert_eq!(read(&mut socket).await["type"], "response.create");
+                }
+                ready.send(()).unwrap();
+                let changed = read(&mut socket).await;
+                assert!(changed.to_string().contains("/9gA/9k="));
+                send(
+                    &mut socket,
+                    call(
+                        openai,
+                        "step-1",
+                        "CLICK {\"element\":\"field\",\"intent\":\"Preview\"}\n",
+                    ),
+                )
+                .await;
+                let receipt = read(&mut socket).await;
+                if openai {
+                    assert_eq!(receipt["item"]["call_id"], "step-1");
+                    assert!(
+                        receipt["item"]["output"]
+                            .as_str()
+                            .unwrap()
+                            .contains("applied")
+                    );
+                    assert!(read(&mut socket).await.to_string().contains("fresh"));
+                    assert_eq!(read(&mut socket).await["type"], "response.create");
+                } else {
+                    let output = &receipt["toolResponse"]["functionResponses"][0];
+                    assert_eq!(output["id"], "step-1");
+                    assert_eq!(output["response"]["status"], "applied");
+                    assert_eq!(output["response"]["observation"]["snapshot"], "fresh");
+                }
+                send(
+                    &mut socket,
+                    call(openai, "step-2", "DONE {\"intent\":\"Mock complete\"}\n"),
+                )
+                .await;
+            });
+
+            let client = BrainClient::spawn_from(
+                env!("CARGO_BIN_EXE_openskydive-brain").as_ref(),
+                Settings {
+                    provider,
+                    endpoint,
+                    model: "mock".into(),
+                    share_image: true,
+                    show_image: false,
+                },
+            )
+            .await
+            .unwrap();
+            let (request, mut observation) = fixture();
+            observation.elements[0].label = "Send message".into();
+            let mut run = Run::new(request);
+            let stopped = AtomicBool::new(false);
+            client.offer_live_screen("/9j/2Q==".into()).await.unwrap();
+            client.offer_live_screen("/9j/2Q==".into()).await.unwrap();
+            let (step, ()) = tokio::join!(run.next(&observation, &client, &stopped), async {
+                planning.await.unwrap();
+                client.offer_live_screen("/9gA/9k=".into()).await.unwrap();
+            });
+            let Step::Proposal(pending) = step.unwrap() else {
+                panic!("expected proposal");
+            };
+            assert!(pending.proposal().needs_approval);
+            assert_eq!(pending.proposal().action.intent(), "Activate Send message.");
+            let id = pending.proposal().id.clone();
+            let approved = pending.approve(&id, Instant::now()).unwrap();
+            observation.snapshot = "fresh".into();
+            assert_eq!(run.record(approved, &observation).unwrap(), Status::Applied);
+            assert!(matches!(
+                run.next(&observation, &client, &stopped).await.unwrap(),
+                Step::Finished(Status::Done, _)
+            ));
+            server.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "current_thread")]
 async fn audio_socket_returns_partial_final_and_spoken_media_from_mock_http() {
     use std::{
         io::{BufRead, BufReader, Read, Write},

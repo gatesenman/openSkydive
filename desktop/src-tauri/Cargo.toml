@@ -18,7 +18,7 @@ skydive-brain = { path = "../../crates/brain" }
 skydive-platform = { path = "../../crates/platform" }
 tauri = { version = "2", features = ["tray-icon"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "sync", "time"] }
-tokio-tungstenite = "0.30"
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 async-trait = "0.1"
 base64 = "0.22"
 cpal = "0.15.3"

@@ -42,8 +42,16 @@ periodic snapshots for partial text; it is not a native streaming STT API.
 Release or sustained silence after speech commits the transcript. Microphone
 capture and optional spoken replies are separate from screenshot permission.
 Windows can speak completion summaries via local SAPI, or play opt-in
-provider PCM returned in binary frames. Continuous screen capture to the child
-is not active yet.
+provider PCM returned in binary frames.
+
+The OpenAI Realtime and Gemini Live provider choices keep an upstream
+WebSocket open for the duration of a task. With screenshot sharing enabled,
+the desktop captures the selected window every second, suppresses identical
+images, and keeps only the latest unsent frame. The child forwards frames
+even while a Live tool result is pending. Tool arguments become the same
+local line commands as other planners; the desktop gate controls execution
+and returns a receipt plus fresh observation. Push-to-talk remains on the
+separate OpenAI-compatible STT path.
 
 The platform trait isolates window listing, observation, revalidation and the
 small input surface. Windows UI Automation is the first real accessibility
