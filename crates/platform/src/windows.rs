@@ -1,24 +1,22 @@
 use super::*;
 use ::windows::{
     Win32::{
-        Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT},
+        Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, POINT, RECT},
         System::{
             Com::{
                 CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
                 CoUninitialize,
             },
             Ole::{SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound},
-            Threading::{
-                GetProcessTimes, OpenProcess, PROCESS_NAME_FORMAT,
-                PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
-            },
+            SystemInformation::GetSystemDirectoryW,
+            Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
         },
         UI::{Accessibility::*, WindowsAndMessaging::*},
     },
-    core::{BOOL, BSTR, PWSTR},
+    core::{BOOL, BSTR},
 };
 use anyhow::{Context, ensure};
-use skydive_protocol::{Action, Element};
+use skydive_protocol::{Action, Chord, Element, LocalApp, ScrollAxis};
 use std::{ffi::c_void, sync::atomic::Ordering};
 use uuid::Uuid;
 
@@ -126,6 +124,7 @@ fn runtime_id(node: &IUIAutomationElement) -> Result<String> {
 
 struct Entry {
     element: Element,
+    node: IUIAutomationElement,
     value: Option<IUIAutomationValuePattern>,
 }
 
@@ -223,6 +222,7 @@ fn entries(uia: &IUIAutomation, hwnd: HWND, pid: u32, window: RECT) -> Result<Ve
                     rect,
                     value: text,
                 },
+                node,
                 value,
             });
         }
@@ -258,23 +258,239 @@ fn observe(window: &str, image: bool) -> Result<Observation> {
     })
 }
 
-fn is_notepad(process: &Process) -> Result<bool> {
-    let mut path = [0u16; 32768];
-    let mut length = path.len() as u32;
+fn ready(stopped: &AtomicBool) -> Result<()> {
+    ensure!(!stopped.load(Ordering::SeqCst), "Task was stopped");
+    Ok(())
+}
+
+fn focus(hwnd: HWND) -> Result<()> {
     unsafe {
-        QueryFullProcessImageNameW(
-            process.0,
-            PROCESS_NAME_FORMAT(0),
-            PWSTR(path.as_mut_ptr()),
-            &mut length,
-        )?
+        if GetForegroundWindow() != hwnd {
+            let _ = SetForegroundWindow(hwnd);
+        }
+        ensure!(
+            GetForegroundWindow() == hwnd,
+            "Could not focus the selected window"
+        );
+    }
+    Ok(())
+}
+
+fn pattern_action(action: &Action, entry: &Entry, stopped: &AtomicBool) -> Result<bool> {
+    let node = &entry.node;
+    macro_rules! pattern {
+        ($interface:ty, $pattern:ident, $handle:ident => $call:expr) => {
+            if let Ok($handle) = node.GetCurrentPatternAs::<$interface>($pattern) {
+                ready(stopped)?;
+                $call?;
+                return Ok(true);
+            }
+        };
+    }
+    unsafe {
+        match action {
+            Action::TypeText { text, .. } | Action::SetValue { text, .. } => {
+                if let Some(p) = &entry.value {
+                    ensure!(!p.CurrentIsReadOnly()?.as_bool(), "Target became read-only");
+                    ready(stopped)?;
+                    p.SetValue(&BSTR::from(text.as_str()))?;
+                    return Ok(true);
+                }
+            }
+            Action::Click { .. } | Action::Invoke { .. } => {
+                pattern!(IUIAutomationInvokePattern, UIA_InvokePatternId, p => p.Invoke());
+                pattern!(IUIAutomationTogglePattern, UIA_TogglePatternId, p => p.Toggle());
+                pattern!(IUIAutomationSelectionItemPattern, UIA_SelectionItemPatternId, p => p.Select());
+            }
+            Action::Select { .. } => {
+                pattern!(IUIAutomationSelectionItemPattern, UIA_SelectionItemPatternId, p => p.Select());
+            }
+            Action::Expand { expanded, .. } => {
+                pattern!(IUIAutomationExpandCollapsePattern, UIA_ExpandCollapsePatternId, p =>
+                    if *expanded { p.Expand() } else { p.Collapse() });
+            }
+            Action::Scroll { axis, steps, .. } => {
+                if let Ok(scroll) =
+                    node.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
+                {
+                    let horizontal = *axis == ScrollAxis::Horizontal;
+                    let scrollable = if horizontal {
+                        scroll.CurrentHorizontallyScrollable()?
+                    } else {
+                        scroll.CurrentVerticallyScrollable()?
+                    };
+                    if scrollable.as_bool() {
+                        let amount = if *steps > 0 {
+                            ScrollAmount_SmallIncrement
+                        } else {
+                            ScrollAmount_SmallDecrement
+                        };
+                        let (x, y) = if horizontal {
+                            (amount, ScrollAmount_NoAmount)
+                        } else {
+                            (ScrollAmount_NoAmount, amount)
+                        };
+                        for _ in 0..steps.unsigned_abs() {
+                            ready(stopped)?;
+                            scroll.Scroll(x, y)?;
+                        }
+                        return Ok(true);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
+fn key_chord(
+    input: &mut enigo::Enigo,
+    chord: &Chord,
+    check: impl Fn() -> Result<()>,
+) -> Result<()> {
+    use enigo::{Direction::*, Key, Keyboard};
+    let key = match chord.key.as_str() {
+        "enter" => Key::Return,
+        "escape" => Key::Escape,
+        "tab" => Key::Tab,
+        "backspace" => Key::Backspace,
+        "delete" => Key::Delete,
+        "left" => Key::LeftArrow,
+        "right" => Key::RightArrow,
+        "up" => Key::UpArrow,
+        "down" => Key::DownArrow,
+        "home" => Key::Home,
+        "end" => Key::End,
+        "pageup" => Key::PageUp,
+        "pagedown" => Key::PageDown,
+        "space" => Key::Space,
+        "f2" => Key::F2,
+        "f3" => Key::F3,
+        "f4" => Key::F4,
+        "f5" => Key::F5,
+        ascii if ascii.len() == 1 && ascii.as_bytes()[0].is_ascii_alphanumeric() => {
+            Key::Other(u32::from(ascii.as_bytes()[0].to_ascii_uppercase()))
+        }
+        _ => bail!("Unsupported key"),
     };
-    let path = String::from_utf16_lossy(&path[..length as usize]);
-    let system = std::env::var("SystemRoot").context("No Windows system directory")?;
-    Ok(
-        path.eq_ignore_ascii_case(&format!("{system}\\System32\\notepad.exe"))
-            || path.eq_ignore_ascii_case(&format!("{system}\\notepad.exe")),
-    )
+    let mut pressed = Vec::new();
+    let result = (|| -> Result<()> {
+        for (enabled, modifier) in [
+            (chord.ctrl, Key::Control),
+            (chord.alt, Key::Alt),
+            (chord.shift, Key::Shift),
+        ] {
+            if enabled {
+                check()?;
+                input.key(modifier, Press)?;
+                pressed.push(modifier);
+            }
+        }
+        check()?;
+        input.key(key, Click)?;
+        Ok(())
+    })();
+    let mut released = Ok(());
+    for modifier in pressed.into_iter().rev() {
+        if let Err(err) = input.key(modifier, Release) {
+            released = Err(err.into());
+        }
+    }
+    result.and(released)
+}
+
+fn fallback(
+    action: &Action,
+    target: &Entry,
+    uia: &IUIAutomation,
+    hwnd: HWND,
+    window: &str,
+    bounds: RECT,
+    stopped: &AtomicBool,
+) -> Result<()> {
+    use enigo::{Axis, Button, Coordinate, Direction, Enigo, Mouse, Settings};
+    let check = || -> Result<()> {
+        ready(stopped)?;
+        ensure!(
+            unsafe { GetForegroundWindow() } == hwnd && identity(hwnd)?.0 == window,
+            "Selected window lost focus"
+        );
+        ensure!(
+            unsafe {
+                !target.node.CurrentIsPassword()?.as_bool()
+                    && target.node.CurrentIsEnabled()?.as_bool()
+            } && rect_for(unsafe { target.node.CurrentBoundingRectangle()? }, bounds)
+                == Some(target.element.rect),
+            "The approved target changed before input"
+        );
+        Ok(())
+    };
+    ready(stopped)?;
+    focus(hwnd)?;
+    check()?;
+    let mut input = Enigo::new(&Settings::default())?;
+    if let Action::KeyChord { chord, .. } = action {
+        unsafe { target.node.SetFocus()? };
+        return key_chord(&mut input, chord, || {
+            check()?;
+            let focused = unsafe { uia.GetFocusedElement()? };
+            ensure!(
+                unsafe { uia.CompareElements(&target.node, &focused)?.as_bool() },
+                "Selected element lost keyboard focus"
+            );
+            Ok(())
+        });
+    }
+    ensure!(
+        matches!(
+            action,
+            Action::Click { .. }
+                | Action::Invoke { .. }
+                | Action::DoubleClick { .. }
+                | Action::Select { .. }
+                | Action::Scroll { .. }
+        ),
+        "The selected element does not expose the required accessibility pattern"
+    );
+    let r = target.element.rect;
+    let point = POINT {
+        x: bounds.left + i32::try_from(r.x + r.width / 2)?,
+        y: bounds.top + i32::try_from(r.y + r.height / 2)?,
+    };
+    let hit_test = || -> Result<()> {
+        check()?;
+        ensure!(
+            unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) } == hwnd,
+            "Target is obscured by another window"
+        );
+        let actual = unsafe { uia.ElementFromPoint(point)? };
+        ensure!(
+            unsafe { uia.CompareElements(&target.node, &actual)?.as_bool() },
+            "The element center is obscured or no longer belongs to the approved control"
+        );
+        Ok(())
+    };
+    hit_test()?;
+    input.move_mouse(point.x, point.y, Coordinate::Abs)?;
+    hit_test()?;
+    match action {
+        Action::Scroll { axis, steps, .. } => input.scroll(
+            i32::from(*steps),
+            if *axis == ScrollAxis::Horizontal {
+                Axis::Horizontal
+            } else {
+                Axis::Vertical
+            },
+        )?,
+        Action::DoubleClick { .. } => {
+            input.button(Button::Left, Direction::Click)?;
+            hit_test()?;
+            input.button(Button::Left, Direction::Click)?;
+        }
+        _ => input.button(Button::Left, Direction::Click)?,
+    }
+    Ok(())
 }
 
 impl Platform for Native {
@@ -302,41 +518,67 @@ impl Platform for Native {
     ) -> Result<Observation> {
         require_drive(approval, initial)?;
         let p = approval.proposal();
-        let Action::TypeText { element, text, .. } = &p.action else {
-            bail!("Preview cannot post input")
-        };
-        let (hwnd, pid, process, bounds) = selected(&p.window)?;
-        ensure!(
-            is_notepad(&process)?,
-            "Drive currently supports only Windows Notepad"
-        );
+        let (hwnd, pid, _, bounds) = selected(&p.window)?;
+        ready(stopped)?;
+        match p.action {
+            Action::Highlight { .. } => bail!("Preview cannot post input"),
+            Action::FocusWindow { .. } => {
+                focus(hwnd)?;
+                return observe(&p.window, false);
+            }
+            Action::LaunchApp { app, .. } => {
+                let executable = match app {
+                    LocalApp::Calculator => "calc.exe",
+                    LocalApp::Notepad => "notepad.exe",
+                };
+                use std::os::windows::ffi::OsStringExt;
+                let mut directory = [0_u16; 512];
+                let length = unsafe { GetSystemDirectoryW(Some(&mut directory)) } as usize;
+                ensure!(
+                    length > 0 && length < directory.len(),
+                    "Windows system directory unavailable"
+                );
+                let executable =
+                    std::path::PathBuf::from(std::ffi::OsString::from_wide(&directory[..length]))
+                        .join(executable);
+                ready(stopped)?;
+                std::process::Command::new(executable).spawn()?;
+                return observe(&p.window, false);
+            }
+            _ => {}
+        }
+        let element = p
+            .action
+            .element()
+            .context("Action has no approved target")?;
         let original = initial
             .elements
             .iter()
-            .find(|e| &e.id == element)
+            .find(|e| e.id == element)
             .context("Original target is missing")?;
         let _com = Apartment::enter()?;
         let uia = automation()?;
         let fresh = entries(&uia, hwnd, pid, bounds)?;
-        let mut matches = fresh.iter().filter(|entry| &entry.element.id == element);
+        let mut matches = fresh.iter().filter(|entry| entry.element.id == element);
         let target = matches.next().context("Target no longer exists")?;
         ensure!(
             matches.next().is_none()
                 && &target.element == original
-                && target.element.value.is_some(),
+                && unsafe {
+                    target.node.CurrentIsEnabled()?.as_bool()
+                        && !target.node.CurrentIsPassword()?.as_bool()
+                        && !target.node.CurrentIsOffscreen()?.as_bool()
+                },
             "The target changed after the preview; try again"
         );
-        let pattern = target
-            .value
-            .as_ref()
-            .context("The editor does not support safe value changes")?;
-        // Use the element's native value interface; never inject global keys.
         ensure!(
             unsafe { IsWindow(Some(hwnd)).as_bool() } && identity(hwnd)?.0 == p.window,
             "Target window changed before the write"
         );
-        ensure!(!stopped.load(Ordering::SeqCst), "Task was stopped");
-        unsafe { pattern.SetValue(&BSTR::from(text.as_str()))? };
+        ready(stopped)?;
+        if !pattern_action(&p.action, target, stopped)? {
+            fallback(&p.action, target, &uia, hwnd, &p.window, bounds, stopped)?;
+        }
         observe(&p.window, false)
     }
 

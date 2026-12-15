@@ -195,9 +195,7 @@ async fn propose(
     overlay
         .set_size(PhysicalSize::new(rect.width, rect.height))
         .map_err(error)?;
-    let intent = match &proposal.action {
-        Action::Highlight { intent, .. } | Action::TypeText { intent, .. } => intent,
-    };
+    let intent = proposal.action.intent();
     app.emit_to("overlay", "highlight", intent).map_err(error)?;
     overlay.show().map_err(error)?;
     if proposal.needs_approval {
@@ -228,19 +226,23 @@ async fn approve(window: WebviewWindow, app: AppHandle, id: String) -> Result<St
     dismiss(&app);
     tauri::async_runtime::spawn_blocking(move || -> Result<Status> {
         let proposal = pending.proposal();
-        let Action::TypeText { text, .. } = &proposal.action else {
-            return Ok(Status::Denied);
-        };
         let label = Native
             .windows()?
             .into_iter()
             .find(|w| w.id == proposal.window)
             .context("Target window disappeared")?
             .title;
+        let payload = match &proposal.action {
+            Action::TypeText { text, .. } | Action::SetValue { text, .. } => {
+                format!("\n\nExact replacement text:\n{text}")
+            }
+            _ => String::new(),
+        };
         if !app
             .dialog()
             .message(format!(
-                "Replace the selected field in {label} with this exact text?\n\n{text}"
+                "{}\n\nSelected window: {label}{payload}",
+                proposal.action.intent()
             ))
             .title("Approve one openSkydive write")
             .kind(MessageDialogKind::Warning)

@@ -147,7 +147,7 @@ function Panel() {
         <p>{status}</p>
         {proposal && <div>
           <p><strong>{proposal.action.intent}</strong></p>
-          {proposal.action.kind === "type_text" && <blockquote>{proposal.action.text}</blockquote>}
+          {(proposal.action.kind === "type_text" || proposal.action.kind === "set_value") && <blockquote>{proposal.action.text}</blockquote>}
           {proposal.needs_approval && <div className="row">
             <button disabled={busy} type="button" className="primary" onClick={() => approve(proposal.id)}>Review approval</button>
             <button disabled={busy} type="button" onClick={() => void stop()}>Cancel proposal</button>

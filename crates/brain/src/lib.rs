@@ -44,7 +44,8 @@ impl Approved {
 
     pub fn verify(self, observation: &Observation) -> Status {
         let p = self.0;
-        if let Action::TypeText { element, text, .. } = p.action
+        if let Action::TypeText { element, text, .. } | Action::SetValue { element, text, .. } =
+            p.action
             && observation.window == p.window
             && observation.snapshot != p.snapshot
             && unique_element(observation, &element)
@@ -121,29 +122,31 @@ fn prepare(
     mut action: Action,
     now: Instant,
 ) -> Result<Pending> {
+    let target = action
+        .element()
+        .map(|id| unique_element(observation, id))
+        .transpose()?;
+    let label = target
+        .map(|e| e.label.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("the target");
+    let frame = Rect {
+        x: 0,
+        y: 0,
+        width: observation.width,
+        height: observation.height,
+    };
     let (rect, needs_approval) = match &mut action {
-        Action::TypeText {
-            element,
-            text,
-            intent,
-        } => {
+        Action::TypeText { text, intent, .. } | Action::SetValue { text, intent, .. } => {
             ensure!(
                 !text.is_empty()
                     && text.chars().count() <= 2000
                     && !text.chars().any(char::is_control),
                 "Only non-empty single-line text up to 2000 characters is supported"
             );
-            let target = unique_element(observation, element)?;
+            let target = target.ok_or_else(|| anyhow::anyhow!("Missing text target"))?;
             ensure!(target.editable, "Element is not editable");
-            // The approval text is locally constructed; provider copy cannot misstate a write.
-            *intent = format!(
-                "Replace text in {}.",
-                if target.label.is_empty() {
-                    "the editable field"
-                } else {
-                    &target.label
-                }
-            );
+            *intent = format!("Replace text in {label}.");
             (target.rect, mode == Mode::Drive)
         }
         Action::Highlight { target, intent } => {
@@ -156,6 +159,51 @@ fn prepare(
                 Target::Visual { rect } => *rect,
             };
             (rect, false)
+        }
+        Action::Click { intent, .. } | Action::Invoke { intent, .. } => {
+            *intent = format!("Activate {label}.");
+            (target.unwrap().rect, mode == Mode::Drive)
+        }
+        Action::DoubleClick { intent, .. } => {
+            *intent = format!("Double-click {label}.");
+            (target.unwrap().rect, mode == Mode::Drive)
+        }
+        Action::KeyChord { chord, intent, .. } => {
+            chord.key.make_ascii_lowercase();
+            ensure!(valid_chord(chord), "Unsupported or system-wide key chord");
+            *intent = format!("Press {} in {label}.", chord.label());
+            (target.unwrap().rect, mode == Mode::Drive)
+        }
+        Action::Scroll {
+            axis,
+            steps,
+            intent,
+            ..
+        } => {
+            ensure!(
+                (-5..=5).contains(steps) && *steps != 0,
+                "Scroll requires 1–5 steps"
+            );
+            *intent = format!("Scroll {label} ({axis:?}, {steps} steps).");
+            (target.unwrap().rect, mode == Mode::Drive)
+        }
+        Action::Select { intent, .. } => {
+            *intent = format!("Select {label}.");
+            (target.unwrap().rect, mode == Mode::Drive)
+        }
+        Action::Expand {
+            expanded, intent, ..
+        } => {
+            *intent = format!("{} {label}.", if *expanded { "Expand" } else { "Collapse" });
+            (target.unwrap().rect, mode == Mode::Drive)
+        }
+        Action::FocusWindow { intent } => {
+            *intent = "Focus the selected window.".into();
+            (frame, mode == Mode::Drive)
+        }
+        Action::LaunchApp { app, intent } => {
+            *intent = format!("Launch Windows {app:?}.");
+            (frame, mode == Mode::Drive)
         }
     };
     ensure!(
@@ -184,6 +232,37 @@ fn prepare(
         },
         expires: now + APPROVAL_LIFETIME,
     })
+}
+
+fn valid_chord(chord: &Chord) -> bool {
+    let key = chord.key.as_str();
+    if chord.alt {
+        return !chord.ctrl
+            && !chord.shift
+            && (key == "f4" || (key.len() == 1 && key.as_bytes()[0].is_ascii_alphabetic()));
+    }
+    (key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric())
+        || matches!(
+            key,
+            "enter"
+                | "escape"
+                | "tab"
+                | "backspace"
+                | "delete"
+                | "left"
+                | "right"
+                | "up"
+                | "down"
+                | "home"
+                | "end"
+                | "pageup"
+                | "pagedown"
+                | "space"
+                | "f2"
+                | "f3"
+                | "f4"
+                | "f5"
+        )
 }
 
 #[cfg(test)]
@@ -218,6 +297,59 @@ mod tests {
             window: "window".into(),
             request: text.into(),
         }
+    }
+
+    #[test]
+    fn desktop_actions_gate_high_risk_labels_and_chords() {
+        for label in ["Submit order", "Send message", "Delete file", "Purchase"] {
+            let mut frame = observation();
+            frame.elements[0].label = label.into();
+            let p = prepare(
+                Mode::Drive,
+                &frame,
+                Action::Click {
+                    element: "editor".into(),
+                    intent: "Open a preview".into(),
+                },
+                Instant::now(),
+            )
+            .unwrap();
+            assert!(p.proposal().needs_approval);
+            assert_eq!(p.proposal().action.intent(), format!("Activate {label}."));
+        }
+        for (ctrl, alt, key) in [(true, false, "W"), (false, true, "F4")] {
+            let action = Action::KeyChord {
+                element: "editor".into(),
+                chord: Chord {
+                    ctrl,
+                    alt,
+                    shift: false,
+                    key: key.into(),
+                },
+                intent: String::new(),
+            };
+            for mode in [Mode::Drive, Mode::Guide, Mode::DryRun] {
+                let pending =
+                    prepare(mode, &observation(), action.clone(), Instant::now()).unwrap();
+                assert_eq!(pending.proposal().needs_approval, mode == Mode::Drive);
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_actions_reject_system_chords_invalid_scroll_and_unknown_targets() {
+        for input in [
+            r#"{"kind":"key_chord","element":"editor","chord":{"ctrl":true,"alt":true,"shift":false,"key":"delete"},"intent":""}"#,
+            r#"{"kind":"scroll","element":"editor","axis":"vertical","steps":6,"intent":""}"#,
+            r#"{"kind":"invoke","element":"old-id","intent":""}"#,
+        ] {
+            let action = serde_json::from_str(input).unwrap();
+            assert!(prepare(Mode::Drive, &observation(), action, Instant::now()).is_err());
+        }
+        assert!(
+            serde_json::from_str::<Action>(r#"{"kind":"launch_app","app":"cmd","intent":""}"#)
+                .is_err()
+        );
     }
 
     #[tokio::test]

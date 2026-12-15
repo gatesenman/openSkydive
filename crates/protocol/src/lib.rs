@@ -38,6 +38,123 @@ pub enum Action {
         text: String,
         intent: String,
     },
+    SetValue {
+        element: String,
+        text: String,
+        intent: String,
+    },
+    Click {
+        element: String,
+        intent: String,
+    },
+    Invoke {
+        element: String,
+        intent: String,
+    },
+    DoubleClick {
+        element: String,
+        intent: String,
+    },
+    KeyChord {
+        element: String,
+        chord: Chord,
+        intent: String,
+    },
+    Scroll {
+        element: String,
+        axis: ScrollAxis,
+        steps: i8,
+        intent: String,
+    },
+    Select {
+        element: String,
+        intent: String,
+    },
+    Expand {
+        element: String,
+        expanded: bool,
+        intent: String,
+    },
+    FocusWindow {
+        intent: String,
+    },
+    LaunchApp {
+        app: LocalApp,
+        intent: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, TS, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ScrollAxis {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, TS, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalApp {
+    Calculator,
+    Notepad,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, TS, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Chord {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub key: String,
+}
+
+impl Action {
+    pub fn element(&self) -> Option<&str> {
+        match self {
+            Self::Highlight {
+                target: Target::Element { id },
+                ..
+            } => Some(id),
+            Self::TypeText { element, .. }
+            | Self::SetValue { element, .. }
+            | Self::Click { element, .. }
+            | Self::Invoke { element, .. }
+            | Self::DoubleClick { element, .. }
+            | Self::KeyChord { element, .. }
+            | Self::Scroll { element, .. }
+            | Self::Select { element, .. }
+            | Self::Expand { element, .. } => Some(element),
+            _ => None,
+        }
+    }
+
+    pub fn intent(&self) -> &str {
+        match self {
+            Self::Highlight { intent, .. }
+            | Self::TypeText { intent, .. }
+            | Self::SetValue { intent, .. }
+            | Self::Click { intent, .. }
+            | Self::Invoke { intent, .. }
+            | Self::DoubleClick { intent, .. }
+            | Self::KeyChord { intent, .. }
+            | Self::Scroll { intent, .. }
+            | Self::Select { intent, .. }
+            | Self::Expand { intent, .. }
+            | Self::FocusWindow { intent }
+            | Self::LaunchApp { intent, .. } => intent,
+        }
+    }
+}
+
+impl Chord {
+    pub fn label(&self) -> String {
+        format!(
+            "{}{}{}{}",
+            if self.ctrl { "Ctrl+" } else { "" },
+            if self.alt { "Alt+" } else { "" },
+            if self.shift { "Shift+" } else { "" },
+            self.key
+        )
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, TS, PartialEq, Eq)]

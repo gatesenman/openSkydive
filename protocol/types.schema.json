@@ -1,6 +1,37 @@
 {
   "action": {
     "$defs": {
+      "Chord": {
+        "additionalProperties": false,
+        "properties": {
+          "alt": {
+            "type": "boolean"
+          },
+          "ctrl": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          },
+          "shift": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ctrl",
+          "alt",
+          "shift",
+          "key"
+        ],
+        "type": "object"
+      },
+      "LocalApp": {
+        "enum": [
+          "calculator",
+          "notepad"
+        ],
+        "type": "string"
+      },
       "Rect": {
         "additionalProperties": false,
         "properties": {
@@ -32,6 +63,13 @@
           "height"
         ],
         "type": "object"
+      },
+      "ScrollAxis": {
+        "enum": [
+          "horizontal",
+          "vertical"
+        ],
+        "type": "string"
       },
       "Target": {
         "oneOf": [
@@ -116,6 +154,235 @@
           "kind",
           "element",
           "text",
+          "intent"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "element": {
+            "type": "string"
+          },
+          "intent": {
+            "type": "string"
+          },
+          "kind": {
+            "const": "set_value",
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "element",
+          "text",
+          "intent"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "element": {
+            "type": "string"
+          },
+          "intent": {
+            "type": "string"
+          },
+          "kind": {
+            "const": "click",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "element",
+          "intent"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "element": {
+            "type": "string"
+          },
+          "intent": {
+            "type": "string"
+          },
+          "kind": {
+            "const": "invoke",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "element",
+          "intent"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "element": {
+            "type": "string"
+          },
+          "intent": {
+            "type": "string"
+          },
+          "kind": {
+            "const": "double_click",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "element",
+          "intent"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "chord": {
+            "$ref": "#/$defs/Chord"
+          },
+          "element": {
+            "type": "string"
+          },
+          "intent": {
+            "type": "string"
+          },
+          "kind": {
+            "const": "key_chord",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "element",
+          "chord",
+          "intent"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "axis": {
+            "$ref": "#/$defs/ScrollAxis"
+          },
+          "element": {
+            "type": "string"
+          },
+          "intent": {
+            "type": "string"
+          },
+          "kind": {
+            "const": "scroll",
+            "type": "string"
+          },
+          "steps": {
+            "format": "int8",
+            "maximum": 127,
+            "minimum": -128,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "element",
+          "axis",
+          "steps",
+          "intent"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "element": {
+            "type": "string"
+          },
+          "intent": {
+            "type": "string"
+          },
+          "kind": {
+            "const": "select",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "element",
+          "intent"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "element": {
+            "type": "string"
+          },
+          "expanded": {
+            "type": "boolean"
+          },
+          "intent": {
+            "type": "string"
+          },
+          "kind": {
+            "const": "expand",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "element",
+          "expanded",
+          "intent"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "intent": {
+            "type": "string"
+          },
+          "kind": {
+            "const": "focus_window",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "intent"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "app": {
+            "$ref": "#/$defs/LocalApp"
+          },
+          "intent": {
+            "type": "string"
+          },
+          "kind": {
+            "const": "launch_app",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "app",
           "intent"
         ],
         "type": "object"
@@ -279,8 +546,268 @@
               "intent"
             ],
             "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "element": {
+                "type": "string"
+              },
+              "intent": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "set_value",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "element",
+              "text",
+              "intent"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "element": {
+                "type": "string"
+              },
+              "intent": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "click",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "element",
+              "intent"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "element": {
+                "type": "string"
+              },
+              "intent": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "invoke",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "element",
+              "intent"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "element": {
+                "type": "string"
+              },
+              "intent": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "double_click",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "element",
+              "intent"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "chord": {
+                "$ref": "#/$defs/Chord"
+              },
+              "element": {
+                "type": "string"
+              },
+              "intent": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "key_chord",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "element",
+              "chord",
+              "intent"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "axis": {
+                "$ref": "#/$defs/ScrollAxis"
+              },
+              "element": {
+                "type": "string"
+              },
+              "intent": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "scroll",
+                "type": "string"
+              },
+              "steps": {
+                "format": "int8",
+                "maximum": 127,
+                "minimum": -128,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "element",
+              "axis",
+              "steps",
+              "intent"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "element": {
+                "type": "string"
+              },
+              "intent": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "select",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "element",
+              "intent"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "element": {
+                "type": "string"
+              },
+              "expanded": {
+                "type": "boolean"
+              },
+              "intent": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "expand",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "element",
+              "expanded",
+              "intent"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "intent": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "focus_window",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "intent"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "app": {
+                "$ref": "#/$defs/LocalApp"
+              },
+              "intent": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "launch_app",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "app",
+              "intent"
+            ],
+            "type": "object"
           }
         ]
+      },
+      "Chord": {
+        "additionalProperties": false,
+        "properties": {
+          "alt": {
+            "type": "boolean"
+          },
+          "ctrl": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          },
+          "shift": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ctrl",
+          "alt",
+          "shift",
+          "key"
+        ],
+        "type": "object"
+      },
+      "LocalApp": {
+        "enum": [
+          "calculator",
+          "notepad"
+        ],
+        "type": "string"
       },
       "Mode": {
         "enum": [
@@ -321,6 +848,13 @@
           "height"
         ],
         "type": "object"
+      },
+      "ScrollAxis": {
+        "enum": [
+          "horizontal",
+          "vertical"
+        ],
+        "type": "string"
       },
       "Target": {
         "oneOf": [
