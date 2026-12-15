@@ -1,5 +1,7 @@
 mod planner;
 pub use planner::{Demo, HttpPlanner, Planner, Vendor};
+mod session;
+pub use session::{MAX_STEPS, Receipt, Run, Step};
 
 use anyhow::{Result, bail, ensure};
 use skydive_protocol::*;
@@ -44,18 +46,26 @@ impl Approved {
 
     pub fn verify(self, observation: &Observation) -> Status {
         let p = self.0;
-        if let Action::TypeText { element, text, .. } | Action::SetValue { element, text, .. } =
-            p.action
-            && observation.window == p.window
-            && observation.snapshot != p.snapshot
-            && unique_element(observation, &element)
-                .ok()
-                .and_then(|e| e.value.as_deref())
-                == Some(&text)
+        if observation.window != p.window
+            || observation.snapshot.is_empty()
+            || observation.snapshot == p.snapshot
         {
-            return Status::Verified;
+            return Status::Unverified;
         }
-        Status::Unverified
+        match p.action {
+            Action::TypeText { element, text, .. } | Action::SetValue { element, text, .. } => {
+                if unique_element(observation, &element)
+                    .ok()
+                    .and_then(|e| e.value.as_deref())
+                    == Some(&text)
+                {
+                    Status::Verified
+                } else {
+                    Status::Unverified
+                }
+            }
+            _ => Status::Applied,
+        }
     }
 }
 
@@ -64,6 +74,16 @@ pub async fn plan(
     observation: &Observation,
     provider: &dyn Planner,
 ) -> Result<Pending> {
+    let action = decide(&request, observation, provider, &[]).await?;
+    prepare(request.mode, observation, action, Instant::now())
+}
+
+async fn decide(
+    request: &Request,
+    observation: &Observation,
+    provider: &dyn Planner,
+    history: &[crate::session::Receipt],
+) -> Result<Action> {
     ensure!(
         !request.window.is_empty()
             && request.window == observation.window
@@ -74,11 +94,12 @@ pub async fn plan(
         !request.request.trim().is_empty() && request.request.chars().count() <= 2000,
         "Enter a request of 1–2000 characters"
     );
-    let action = match instant(&request.request, observation)? {
-        Some(action) => action,
-        None => provider.plan(&request, observation).await?,
-    };
-    prepare(request.mode, observation, action, Instant::now())
+    if history.is_empty()
+        && let Some(action) = instant(&request.request, observation)?
+    {
+        return Ok(action);
+    }
+    provider.next(request, observation, history).await
 }
 
 fn instant(request: &str, observation: &Observation) -> Result<Option<Action>> {
@@ -208,6 +229,7 @@ fn prepare(
             *intent = format!("Launch Windows {app:?}.");
             (frame, mode == Mode::Drive)
         }
+        Action::Done { .. } => bail!("Completion cannot be executed as an action"),
     };
     ensure!(
         rect.width > 0 && rect.height > 0,
@@ -389,6 +411,74 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn session_replans_from_fresh_state_until_demo_finishes() {
+        let mut run = Run::new(request(Mode::Drive, "type and select hello"));
+        let mut frame = observation();
+        let stopped = std::sync::atomic::AtomicBool::new(false);
+        for (index, expected) in [Status::Verified, Status::Applied].into_iter().enumerate() {
+            let Step::Proposal(pending) = run.next(&frame, &Demo, &stopped).await.unwrap() else {
+                panic!("expected action")
+            };
+            assert!(run.next(&frame, &Demo, &stopped).await.is_err());
+            let id = pending.proposal().id.clone();
+            let approved = pending.approve(&id, Instant::now()).unwrap();
+            frame.snapshot = format!("after-{index}");
+            frame.elements[0].value = Some("hello".into());
+            assert_eq!(run.record(approved, &frame).unwrap(), expected);
+        }
+        assert!(matches!(
+            run.next(&frame, &Demo, &stopped).await.unwrap(),
+            Step::Finished(Status::Done, Some(_))
+        ));
+        assert_eq!(run.completed(), 2);
+    }
+
+    #[tokio::test]
+    async fn session_stops_on_unverified_result_stop_signal_and_step_limit() {
+        struct Repeater;
+        #[async_trait::async_trait]
+        impl Planner for Repeater {
+            async fn plan(&self, _: &Request, frame: &Observation) -> Result<Action> {
+                Ok(Action::Click {
+                    element: frame.elements[0].id.clone(),
+                    intent: String::new(),
+                })
+            }
+        }
+        let mut frame = observation();
+        for stale in [true, false] {
+            let stopped = std::sync::atomic::AtomicBool::new(false);
+            let mut run = Run::new(request(Mode::Drive, "click"));
+            for i in 0..if stale { 1 } else { MAX_STEPS } {
+                let Step::Proposal(pending) = run.next(&frame, &Repeater, &stopped).await.unwrap()
+                else {
+                    panic!("expected action")
+                };
+                let id = pending.proposal().id.clone();
+                let approved = pending.approve(&id, Instant::now()).unwrap();
+                if !stale {
+                    frame.snapshot = format!("step-{i}");
+                }
+                run.record(approved, &frame).unwrap();
+            }
+            let expected = if stale {
+                Status::Unverified
+            } else {
+                Status::StepLimit
+            };
+            assert!(
+                matches!(run.next(&frame, &Repeater, &stopped).await.unwrap(),
+                Step::Finished(actual, None) if actual == expected)
+            );
+            stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+            assert!(matches!(
+                run.next(&frame, &Repeater, &stopped).await.unwrap(),
+                Step::Finished(Status::Stopped, None)
+            ));
+        }
     }
 
     #[tokio::test]

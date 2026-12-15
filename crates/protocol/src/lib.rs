@@ -82,6 +82,9 @@ pub enum Action {
         app: LocalApp,
         intent: String,
     },
+    Done {
+        intent: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, TS, PartialEq, Eq)]
@@ -140,7 +143,8 @@ impl Action {
             | Self::Select { intent, .. }
             | Self::Expand { intent, .. }
             | Self::FocusWindow { intent }
-            | Self::LaunchApp { intent, .. } => intent,
+            | Self::LaunchApp { intent, .. }
+            | Self::Done { intent } => intent,
         }
     }
 }
@@ -206,9 +210,21 @@ pub struct Proposal {
 pub enum Status {
     Preview,
     Verified,
+    Applied,
     Unverified,
     Denied,
     Stopped,
+    Done,
+    StepLimit,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
+pub struct Update {
+    pub proposal: Option<Proposal>,
+    pub status: Status,
+    pub step: usize,
+    pub note: Option<String>,
 }
 
 #[cfg(test)]

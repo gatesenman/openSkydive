@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import type { Mode, Proposal, Status } from "./protocol";
+import type { Mode, Proposal, Status, Update } from "./protocol";
 import "./style.css";
 
 type TargetWindow = { id: string; title: string };
@@ -16,9 +16,12 @@ const providers: [Provider, string][] = [
 const messages: Record<Status, string> = {
   preview: "Preview only. No input was sent.",
   verified: "Verified in a fresh observation of the selected window.",
+  applied: "Action sent. The selected window was observed again.",
   unverified: "The write was attempted, but the result could not be verified.",
   denied: "Approval declined. No input was sent.",
   stopped: "Stopped. Any completed write is not undone.",
+  done: "Planner reports the task is complete.",
+  step_limit: "Step limit reached. Review the result in the selected window.",
 };
 
 function loadSettings(): Settings {
@@ -86,21 +89,26 @@ function Panel() {
     setProposal(undefined);
     setStatus("Observing the selected window…");
     void run(async () => {
-      const next = await invoke<Proposal>("propose", { request: { window: target, request, mode }, settings });
+      const next = await invoke<Update>("propose", { request: { window: target, request, mode }, settings });
       if (revision !== operation.current) return;
-      setProposal(next);
-      setStatus(next.needs_approval ? "Waiting for your approval." : messages.preview);
+      showUpdate(next);
     });
   }
 
   function approve(id: string) {
     const revision = operation.current;
     void run(async () => {
-      const result = await invoke<Status>("approve", { id });
+      const result = await invoke<Update>("approve", { id });
       if (revision !== operation.current) return;
-      setProposal(undefined);
-      setStatus(messages[result]);
+      showUpdate(result);
     });
+  }
+
+  function showUpdate(update: Update) {
+    setProposal(update.proposal ?? undefined);
+    setStatus(update.proposal?.needs_approval
+      ? `Step ${update.step + 1}: waiting for your approval.`
+      : `${messages[update.status]}${update.note ? ` ${update.note}` : ""}`);
   }
 
   async function stop() {

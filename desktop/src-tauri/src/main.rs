@@ -2,9 +2,9 @@
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use skydive_brain::{Demo, HttpPlanner, Pending, Vendor};
+use skydive_brain::{Demo, HttpPlanner, Pending, Run, Step, Vendor};
 use skydive_platform::{Native, Platform, Window};
-use skydive_protocol::{Action, Observation, Proposal, Request, Status};
+use skydive_protocol::{Action, Observation, Request, Status, Update};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -19,7 +19,13 @@ struct Session(Mutex<Option<Arc<Task>>>);
 #[derive(Default)]
 struct Task {
     stopped: AtomicBool,
-    pending: Mutex<Option<(Pending, Observation)>>,
+    pending: Mutex<Option<(Pending, Observation, Flow)>>,
+}
+
+struct Flow {
+    run: Run,
+    planner: Option<HttpPlanner>,
+    share_image: bool,
 }
 
 #[derive(Deserialize)]
@@ -143,7 +149,7 @@ async fn propose(
     app: AppHandle,
     request: Request,
     settings: Settings,
-) -> Result<Proposal, String> {
+) -> Result<Update, String> {
     require_main(&window)?;
     dismiss(&app);
     let task = Arc::new(Task::default());
@@ -164,13 +170,48 @@ async fn propose(
     .await
     .map_err(error)?
     .map_err(error)?;
-    let provider: &dyn skydive_brain::Planner = match &planner {
+    advance(
+        &app,
+        &task,
+        Flow {
+            run: Run::new(request),
+            planner,
+            share_image: image,
+        },
+        observation,
+        Status::Preview,
+    )
+    .await
+}
+
+async fn advance(
+    app: &AppHandle,
+    task: &Arc<Task>,
+    mut flow: Flow,
+    observation: Observation,
+    status: Status,
+) -> Result<Update, String> {
+    let provider: &dyn skydive_brain::Planner = match &flow.planner {
         Some(p) => p,
         None => &Demo,
     };
-    let pending = skydive_brain::plan(request, &observation, provider)
+    let step = flow.run.completed();
+    let pending = match flow
+        .run
+        .next(&observation, provider, &task.stopped)
         .await
-        .map_err(error)?;
+        .map_err(error)?
+    {
+        Step::Proposal(pending) => pending,
+        Step::Finished(status, note) => {
+            return Ok(Update {
+                proposal: None,
+                status,
+                step,
+                note,
+            });
+        }
+    };
     let proposal = pending.proposal().clone();
     let id = proposal.window.clone();
     let rect = proposal.rect;
@@ -180,8 +221,7 @@ async fn propose(
         .map_err(error)?;
     let state = app.state::<Session>();
     let session = state.0.lock().unwrap();
-    if task.stopped.load(Ordering::SeqCst)
-        || session.as_ref().is_none_or(|s| !Arc::ptr_eq(s, &task))
+    if task.stopped.load(Ordering::SeqCst) || session.as_ref().is_none_or(|s| !Arc::ptr_eq(s, task))
     {
         return Err("Task was stopped".into());
     }
@@ -199,13 +239,18 @@ async fn propose(
     app.emit_to("overlay", "highlight", intent).map_err(error)?;
     overlay.show().map_err(error)?;
     if proposal.needs_approval {
-        *task.pending.lock().unwrap() = Some((pending, observation));
+        *task.pending.lock().unwrap() = Some((pending, observation, flow));
     }
-    Ok(proposal)
+    Ok(Update {
+        proposal: Some(proposal),
+        status,
+        step,
+        note: None,
+    })
 }
 
 #[tauri::command]
-async fn approve(window: WebviewWindow, app: AppHandle, id: String) -> Result<Status, String> {
+async fn approve(window: WebviewWindow, app: AppHandle, id: String) -> Result<Update, String> {
     require_main(&window)?;
     let task = app
         .state::<Session>()
@@ -214,17 +259,24 @@ async fn approve(window: WebviewWindow, app: AppHandle, id: String) -> Result<St
         .unwrap()
         .clone()
         .ok_or("No pending task")?;
-    let (pending, observation) = task
+    let (pending, observation, mut flow) = task
         .pending
         .lock()
         .unwrap()
         .take()
         .ok_or("No pending approval")?;
     if pending.proposal().id != id || task.stopped.load(Ordering::SeqCst) {
-        return Ok(Status::Stopped);
+        return Ok(Update {
+            proposal: None,
+            status: Status::Stopped,
+            step: flow.run.completed(),
+            note: None,
+        });
     }
     dismiss(&app);
-    tauri::async_runtime::spawn_blocking(move || -> Result<Status> {
+    let app_handle = app.clone();
+    let active = task.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || -> Result<_> {
         let proposal = pending.proposal();
         let label = Native
             .windows()?
@@ -238,7 +290,7 @@ async fn approve(window: WebviewWindow, app: AppHandle, id: String) -> Result<St
             }
             _ => String::new(),
         };
-        if !app
+        if !app_handle
             .dialog()
             .message(format!(
                 "{}\n\nSelected window: {label}{payload}",
@@ -249,18 +301,36 @@ async fn approve(window: WebviewWindow, app: AppHandle, id: String) -> Result<St
             .buttons(MessageDialogButtons::OkCancel)
             .blocking_show()
         {
-            return Ok(Status::Denied);
+            return Ok((flow, Status::Denied, None));
         }
-        if task.stopped.load(Ordering::SeqCst) {
-            return Ok(Status::Stopped);
+        if active.stopped.load(Ordering::SeqCst) {
+            return Ok((flow, Status::Stopped, None));
         }
         let approval = pending.approve(&id, Instant::now())?;
-        let fresh = Native.apply(&approval, &observation, &task.stopped)?;
-        Ok(approval.verify(&fresh))
+        let mut fresh = Native.apply(&approval, &observation, &active.stopped)?;
+        let status = flow.run.record(approval, &fresh)?;
+        if !active.stopped.load(Ordering::SeqCst)
+            && flow.share_image
+            && matches!(status, Status::Applied | Status::Verified)
+        {
+            fresh = Native.observe(&fresh.window, true)?;
+        }
+        Ok((flow, status, Some(fresh)))
     })
     .await
     .map_err(error)?
-    .map_err(error)
+    .map_err(error)?;
+    let (flow, status, fresh) = result;
+    if let Some(fresh) = fresh {
+        advance(&app, &task, flow, fresh, status).await
+    } else {
+        Ok(Update {
+            proposal: None,
+            status,
+            step: flow.run.completed(),
+            note: None,
+        })
+    }
 }
 
 #[tauri::command]
