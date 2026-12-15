@@ -11,7 +11,7 @@ or verified. The first reference workflow is inserting text into a test editor.
 | --- | --- |
 | Guide | Explain and highlight; the person performs the step. Re-observe on request. |
 | Dry-run | Preview the proposed operation; send no input. |
-| Drive | Wait for human approval before a write; revalidate the window and target, perform the write, and verify it from a new observation. |
+| Drive | Execute low-risk actions automatically; pause for inline approval before risky actions. Revalidate the window and target and verify from a new observation. |
 | Background | Also requires approval, but only uses target-local accessibility patterns. No fallback to global pointer, keyboard, focus, or launch. |
 
 ## Architecture
@@ -57,9 +57,9 @@ the selected-window screenshot is downscaled to at most 1024 pixels per side.
 References to elements are bound to the current observation. A coordinate
 fallback can guide the user, but does not authorize blind writes.
 
-Stages: start → observe → plan → policy/preview → approval (Drive) → apply →
+Stages: start → observe → plan → policy/preview → approval when required → apply →
 re-observe → verify → replan or finish. Drive stops on cancellation, an
-unverified text write, or after eight approved actions. Model providers stream a narrow JSONL action
+unverified text write, or after eight executed actions. Model providers stream a narrow JSONL action
 language; the brain parses complete bounded records and rejects unknown keys,
 actions and malformed targets. Cancellation takes precedence over an
 in-flight proposal or stale approval. Preview is not execution.
@@ -75,10 +75,12 @@ in-flight proposal or stale approval. Preview is not execution.
   activation, text replacement, selection, expansion and scrolling. Mouse and
   keyboard fallbacks check the foreground window and element. Launch is limited
   to Calculator and Notepad; there is no arbitrary command or executable.
-- For a write, show the exact text and destination and require an affirmative
-  approval bound to the current proposal. The native side checks separately;
-  a provider message is not permission. Every mutating action gets separate
-  approval, including send, purchase, delete, and closing shortcuts. Revalidate
+- Show the exact replacement text and destination in chat. A local allowlist
+  identifies low-risk Drive actions; unknown activations, send, purchase,
+  delete, closing shortcuts, and launches require inline confirmation bound
+  to the proposal. Actual password controls remain excluded from observation
+  and execution. The native side checks separately; a provider message is
+  not permission. Revalidate
   target identity and bounds, and check focus before injecting input. Refuse
   ambiguity or missing capability.
 - Escape twice initiates a native stop independently of model responsiveness.

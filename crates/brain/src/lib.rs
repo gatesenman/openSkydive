@@ -22,6 +22,22 @@ impl Pending {
 
     pub fn approve(self, id: &str, now: Instant) -> Result<Approved> {
         ensure!(
+            self.proposal.needs_approval,
+            "Action does not require confirmation"
+        );
+        self.authorize(id, now)
+    }
+
+    pub fn authorize_automatic(self, id: &str, now: Instant) -> Result<Approved> {
+        ensure!(
+            self.proposal.mode == Mode::Drive && !self.proposal.needs_approval,
+            "Action is not eligible for automatic Drive"
+        );
+        self.authorize(id, now)
+    }
+
+    fn authorize(self, id: &str, now: Instant) -> Result<Approved> {
+        ensure!(
             self.proposal.id == id,
             "Approval does not match the proposal"
         );
@@ -29,12 +45,17 @@ impl Pending {
             now < self.expires,
             "Approval expired; request a new proposal"
         );
-        ensure!(
-            self.proposal.needs_approval && self.proposal.mode.accepts_input(),
-            "Action is preview only"
-        );
+        ensure!(executable(&self.proposal), "Action is preview only");
         Ok(Approved(self.proposal))
     }
+}
+
+fn executable(proposal: &Proposal) -> bool {
+    proposal.mode.accepts_input()
+        && !matches!(
+            proposal.action,
+            Action::Highlight { .. } | Action::Done { .. }
+        )
 }
 
 pub struct Approved(Proposal);
@@ -164,7 +185,7 @@ fn prepare(
         width: observation.width,
         height: observation.height,
     };
-    let (rect, needs_approval) = match &mut action {
+    let rect = match &mut action {
         Action::TypeText { text, intent, .. } | Action::SetValue { text, intent, .. } => {
             ensure!(
                 !text.is_empty()
@@ -175,32 +196,31 @@ fn prepare(
             let target = target.ok_or_else(|| anyhow::anyhow!("Missing text target"))?;
             ensure!(target.editable, "Element is not editable");
             *intent = format!("Replace text in {label}.");
-            (target.rect, mode.accepts_input())
+            target.rect
         }
         Action::Highlight { target, intent } => {
             ensure!(
                 !intent.trim().is_empty() && intent.chars().count() <= 500,
                 "Invalid highlight instruction"
             );
-            let rect = match target {
+            match target {
                 Target::Element { id } => unique_element(observation, id)?.rect,
                 Target::Visual { rect } => *rect,
-            };
-            (rect, false)
+            }
         }
         Action::Click { intent, .. } | Action::Invoke { intent, .. } => {
             *intent = format!("Activate {label}.");
-            (target.unwrap().rect, mode.accepts_input())
+            target.unwrap().rect
         }
         Action::DoubleClick { intent, .. } => {
             *intent = format!("Double-click {label}.");
-            (target.unwrap().rect, mode == Mode::Drive)
+            target.unwrap().rect
         }
         Action::KeyChord { chord, intent, .. } => {
             chord.key.make_ascii_lowercase();
             ensure!(valid_chord(chord), "Unsupported or system-wide key chord");
             *intent = format!("Press {} in {label}.", chord.label());
-            (target.unwrap().rect, mode.accepts_input())
+            target.unwrap().rect
         }
         Action::Scroll {
             axis,
@@ -213,25 +233,25 @@ fn prepare(
                 "Scroll requires 1–5 steps"
             );
             *intent = format!("Scroll {label} ({axis:?}, {steps} steps).");
-            (target.unwrap().rect, mode.accepts_input())
+            target.unwrap().rect
         }
         Action::Select { intent, .. } => {
             *intent = format!("Select {label}.");
-            (target.unwrap().rect, mode.accepts_input())
+            target.unwrap().rect
         }
         Action::Expand {
             expanded, intent, ..
         } => {
             *intent = format!("{} {label}.", if *expanded { "Expand" } else { "Collapse" });
-            (target.unwrap().rect, mode.accepts_input())
+            target.unwrap().rect
         }
         Action::FocusWindow { intent } => {
             *intent = "Focus the selected window.".into();
-            (frame, mode == Mode::Drive)
+            frame
         }
         Action::LaunchApp { app, intent } => {
             *intent = format!("Launch Windows {app:?}.");
-            (frame, mode == Mode::Drive)
+            frame
         }
         Action::Done { .. } => bail!("Completion cannot be executed as an action"),
     };
@@ -249,6 +269,9 @@ fn prepare(
                 .is_some_and(|bottom| bottom <= observation.height),
         "Target is outside the selected window"
     );
+    let needs_approval = !matches!(action, Action::Highlight { .. })
+        && (mode == Mode::Background
+            || (mode == Mode::Drive && !low_risk(&action, target, observation)));
     Ok(Pending {
         proposal: Proposal {
             id: Uuid::new_v4().to_string(),
@@ -261,6 +284,97 @@ fn prepare(
         },
         expires: now + APPROVAL_LIFETIME,
     })
+}
+
+fn low_risk(action: &Action, target: Option<&Element>, observation: &Observation) -> bool {
+    let mut ancestor = target;
+    for depth in 0..=observation.elements.len() {
+        let Some(element) = ancestor else { break };
+        if depth == observation.elements.len() {
+            return false;
+        }
+        if element
+            .label
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| {
+                matches!(
+                    word.to_ascii_lowercase().as_str(),
+                    "send"
+                        | "submit"
+                        | "delete"
+                        | "remove"
+                        | "purchase"
+                        | "buy"
+                        | "pay"
+                        | "checkout"
+                        | "confirm"
+                        | "close"
+                        | "password"
+                        | "passcode"
+                        | "publish"
+                        | "discard"
+                        | "erase"
+                        | "transfer"
+                )
+            })
+        {
+            return false;
+        }
+        match element.parent.as_deref() {
+            None => break,
+            Some(id) => match unique_element(observation, id) {
+                Ok(parent) => ancestor = Some(parent),
+                Err(_) => return false,
+            },
+        }
+    }
+    let editor =
+        target.is_some_and(|e| e.editable && matches!(e.role.as_str(), "edit" | "document"));
+    match action {
+        Action::TypeText { .. } | Action::SetValue { .. } => editor,
+        Action::KeyChord { chord, .. } => {
+            editor && chord.ctrl && !chord.alt && !chord.shift && chord.key == "a"
+        }
+        Action::Scroll { .. } | Action::Expand { .. } | Action::FocusWindow { .. } => true,
+        Action::Click { .. } | Action::Invoke { .. } => target.is_some_and(|e| {
+            e.role == "button"
+                && matches!(
+                    e.label.trim().to_ascii_lowercase().as_str(),
+                    "0" | "1"
+                        | "2"
+                        | "3"
+                        | "4"
+                        | "5"
+                        | "6"
+                        | "7"
+                        | "8"
+                        | "9"
+                        | "zero"
+                        | "one"
+                        | "two"
+                        | "three"
+                        | "four"
+                        | "five"
+                        | "six"
+                        | "seven"
+                        | "eight"
+                        | "nine"
+                        | "+"
+                        | "-"
+                        | "*"
+                        | "/"
+                        | "="
+                        | "plus"
+                        | "add"
+                        | "minus"
+                        | "subtract"
+                        | "multiply"
+                        | "divide"
+                        | "equals"
+                )
+        }),
+        _ => false,
+    }
 }
 
 fn valid_chord(chord: &Chord) -> bool {
@@ -463,7 +577,8 @@ mod tests {
             };
             assert!(run.next(&frame, &Demo, &stopped).await.is_err());
             let id = pending.proposal().id.clone();
-            let approved = pending.approve(&id, Instant::now()).unwrap();
+            assert!(!pending.proposal().needs_approval);
+            let approved = pending.authorize_automatic(&id, Instant::now()).unwrap();
             frame.snapshot = format!("after-{index}");
             frame.elements[0].value = Some("hello".into());
             assert_eq!(run.record(approved, &frame).unwrap(), expected);
@@ -534,16 +649,49 @@ mod tests {
 
     #[tokio::test]
     async fn drive_approval_is_bound_to_proposal_and_expires() {
-        let p = plan(request(Mode::Drive, "type hello"), &observation(), &Demo)
+        let mut frame = observation();
+        frame.elements[0].label = "Password".into();
+        let p = plan(request(Mode::Drive, "type hello"), &frame, &Demo)
             .await
             .unwrap();
         assert!(p.proposal().needs_approval);
         assert!(p.approve("other", Instant::now()).is_err());
-        let p = plan(request(Mode::Drive, "type hello"), &observation(), &Demo)
+        let p = plan(request(Mode::Drive, "type hello"), &frame, &Demo)
             .await
             .unwrap();
         let id = p.proposal().id.clone();
         assert!(p.approve(&id, Instant::now() + APPROVAL_LIFETIME).is_err());
+    }
+
+    #[tokio::test]
+    async fn automatic_authorization_rejects_wrong_ids_expired_risky_and_preview_steps() {
+        let mut frame = observation();
+        for (mode, label, input, wrong_id, expired) in [
+            (Mode::Drive, "Notes", "type hello", true, false),
+            (Mode::Drive, "Notes", "type hello", false, true),
+            (Mode::Drive, "Submit order", "type hello", false, false),
+            (Mode::Drive, "Notes", "show editor", false, false),
+            (Mode::Background, "Notes", "type hello", false, false),
+            (Mode::Guide, "Notes", "type hello", false, false),
+            (Mode::DryRun, "Notes", "type hello", false, false),
+        ] {
+            frame.elements[0].label = label.into();
+            let pending = plan(request(mode, input), &frame, &Demo).await.unwrap();
+            let id = if wrong_id {
+                "wrong".into()
+            } else {
+                pending.proposal().id.clone()
+            };
+            let now = if expired {
+                Instant::now() + APPROVAL_LIFETIME
+            } else {
+                Instant::now()
+            };
+            assert!(
+                pending.authorize_automatic(&id, now).is_err(),
+                "{mode:?} {input}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -558,7 +706,7 @@ mod tests {
                 .await
                 .unwrap();
             let id = p.proposal().id.clone();
-            let approved = p.approve(&id, Instant::now()).unwrap();
+            let approved = p.authorize_automatic(&id, Instant::now()).unwrap();
             frame.snapshot = snapshot.into();
             frame.elements[0].value = Some(value.into());
             assert_eq!(approved.verify(&frame), expected);
@@ -601,7 +749,7 @@ mod tests {
     }
 
     #[test]
-    fn window_actions_also_require_drive_approval() {
+    fn only_launch_requires_confirmation_for_window_actions() {
         for action in [
             Action::FocusWindow {
                 intent: String::new(),
@@ -615,8 +763,18 @@ mod tests {
                 let pending =
                     prepare(mode, &observation(), action.clone(), Instant::now()).unwrap();
                 let id = pending.proposal().id.clone();
+                let requires_confirmation = matches!(action, Action::LaunchApp { .. });
                 assert_eq!(
-                    pending.approve(&id, Instant::now()).is_ok(),
+                    pending.proposal().needs_approval,
+                    mode == Mode::Drive && requires_confirmation
+                );
+                assert_eq!(
+                    if requires_confirmation {
+                        pending.approve(&id, Instant::now())
+                    } else {
+                        pending.authorize_automatic(&id, Instant::now())
+                    }
+                    .is_ok(),
                     mode == Mode::Drive
                 );
             }
@@ -690,7 +848,8 @@ mod tests {
         }
         let request = request(Mode::Drive, "type hello");
         let mut run = Run::new(request.clone());
-        let frame = observation();
+        let mut frame = observation();
+        frame.elements[0].label = "Submit response".into();
         let stopped = std::sync::atomic::AtomicBool::new(false);
         let Step::Proposal(pending) = run.next(&frame, &Demo, &stopped).await.unwrap() else {
             panic!("expected approval")

@@ -34,7 +34,7 @@ export type StepCard = {
   proposal: Proposal;
   element: string | null;
   number: number;
-  status: Status | "pending" | "error";
+  status: Status | "pending" | "running" | "error";
   thumbnail?: string | null;
 };
 export type Turn = {
@@ -63,19 +63,23 @@ export function modelLabel(settings: Settings) {
 export function finishTurn(turn: Turn, status: Status | "error", text: string): Turn {
   return {
     ...turn,
-    steps: turn.steps.map(step => step.status === "pending" ? { ...step, status } : step),
+    steps: turn.steps.map(step => step.status === "pending" || step.status === "running" ? { ...step, status } : step),
     result: { status, text },
   };
 }
 
+export function runsAutomatically(proposal: Proposal | null | undefined): boolean {
+  return proposal?.mode === "drive" && !proposal.needs_approval && proposal.action.kind !== "highlight";
+}
+
 export function receiveUpdate(turn: Turn, update: PanelUpdate): Turn {
   const { proposal, receipt } = update;
-  const steps = turn.steps.map(step => step.status === "pending" && receipt
+  const steps = turn.steps.map(step => (step.status === "pending" || step.status === "running") && receipt
     ? { ...step, status: receipt.status, thumbnail: receipt.thumbnail ?? step.thumbnail }
     : step);
   if (proposal) {
     steps.push({
-      proposal, number: update.step + 1, status: proposal.needs_approval ? "pending" : "preview",
+      proposal, number: update.step + 1, status: proposal.needs_approval ? "pending" : runsAutomatically(proposal) ? "running" : "preview",
       element: update.element_label, thumbnail: update.thumbnail,
     });
     return { ...turn, steps, result: undefined };

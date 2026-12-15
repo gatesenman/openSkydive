@@ -15,7 +15,6 @@ use std::sync::{
 };
 use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 #[derive(Default)]
 struct Session(Mutex<Option<Arc<Task>>>, Mutex<()>);
@@ -342,7 +341,7 @@ async fn advance(
     )
     .map_err(error)?;
     overlay.show().map_err(error)?;
-    if proposal.needs_approval {
+    if proposal.mode.accepts_input() && !matches!(proposal.action, Action::Highlight { .. }) {
         *task.pending.lock().unwrap() = Some((pending, observation, flow));
     }
     let mut presented = PresentedUpdate::new(Update {
@@ -429,6 +428,24 @@ async fn approve(
     id: String,
 ) -> Result<PresentedUpdate, String> {
     require_main(&window)?;
+    execute_step(app, id, true).await
+}
+
+#[tauri::command]
+async fn execute_automatic(
+    window: WebviewWindow,
+    app: AppHandle,
+    id: String,
+) -> Result<PresentedUpdate, String> {
+    require_main(&window)?;
+    execute_step(app, id, false).await
+}
+
+async fn execute_step(
+    app: AppHandle,
+    id: String,
+    confirmed: bool,
+) -> Result<PresentedUpdate, String> {
     let task = app
         .state::<Session>()
         .0
@@ -450,40 +467,17 @@ async fn approve(
     let active = task.clone();
     let (flow, status, fresh, warning) =
         tauri::async_runtime::spawn_blocking(move || -> Result<_> {
-            let proposal = pending.proposal();
-            let label = Native
-                .windows()?
-                .into_iter()
-                .find(|w| w.id == proposal.window)
-                .context("Target window disappeared")?
-                .title;
-            let payload = match &proposal.action {
-                Action::TypeText { text, .. } | Action::SetValue { text, .. } => {
-                    format!("\n\nExact replacement text:\n{text}")
-                }
-                _ => String::new(),
-            };
-            if !app_handle
-                .dialog()
-                .message(format!(
-                    "{}\n\nSelected window: {label}{payload}",
-                    proposal.action.intent()
-                ))
-                .title("Approve one openSkydive write")
-                .kind(MessageDialogKind::Warning)
-                .buttons(MessageDialogButtons::OkCancel)
-                .blocking_show()
-            {
-                flow.run.deny(pending)?;
-                return Ok((flow, Status::Denied, None, None));
-            }
             let state = app_handle.state::<Session>();
             let _execution = state.1.lock().unwrap();
             if active.stopped.load(Ordering::SeqCst) {
                 return Ok((flow, Status::Stopped, None, None));
             }
             let gate_started = Instant::now();
-            let approval = pending.approve(&id, gate_started)?;
+            let approval = if confirmed {
+                pending.approve(&id, gate_started)?
+            } else {
+                pending.authorize_automatic(&id, gate_started)?
+            };
             trace_latency("local_gate", gate_started);
             let execution_started = Instant::now();
             let mut fresh = Native.apply(&approval, &observation, &active.stopped)?;
@@ -579,13 +573,13 @@ fn main() {
     tauri::Builder::default()
         .manage(Session::default())
         .manage(Perception::default())
-        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             list_windows,
             save_key,
             stop,
             propose,
             approve,
+            execute_automatic,
             reject,
             reobserve,
             start_watching,

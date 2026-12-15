@@ -40,7 +40,7 @@ async fn notepad_modes() {
         let id = proposal.id.clone();
         Native.screen_position(&target.id, proposal.rect).unwrap();
         if mode == Mode::Drive {
-            let approval = task.approve(&id, Instant::now()).unwrap();
+            let approval = task.authorize_automatic(&id, Instant::now()).unwrap();
             let stopped = AtomicBool::new(true);
             assert!(Native.apply(&approval, &original, &stopped).is_err());
             assert_eq!(
@@ -131,11 +131,11 @@ async fn calculator_and_notepad_multi_step() {
             match run.next(&frame, &Demo, &stopped).await.unwrap() {
                 Step::Proposal(pending) => {
                     let p = pending.proposal();
-                    assert!(p.needs_approval);
+                    assert!(!p.needs_approval);
                     let id = p.id.clone();
                     let intent = p.action.intent().to_owned();
                     let gate_started = Instant::now();
-                    let approval = pending.approve(&id, gate_started).unwrap();
+                    let approval = pending.authorize_automatic(&id, gate_started).unwrap();
                     gate_ms.push(elapsed_ms(gate_started));
                     let execution_started = Instant::now();
                     let fresh = Native

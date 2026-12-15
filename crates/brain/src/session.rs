@@ -68,7 +68,7 @@ impl Run {
             return Ok(Step::Finished(Status::Done, Some(intent)));
         }
         let pending = prepare(self.request.mode, observation, action, Instant::now())?;
-        if pending.proposal().needs_approval {
+        if executable(pending.proposal()) {
             self.awaiting = Some(pending.proposal().clone());
         }
         Ok(Step::Proposal(pending))
@@ -93,7 +93,7 @@ impl Run {
 
     pub fn deny(&mut self, pending: Pending) -> Result<()> {
         ensure!(
-            self.awaiting.as_ref() == Some(pending.proposal()),
+            pending.proposal().needs_approval && self.awaiting.as_ref() == Some(pending.proposal()),
             "Denial does not match the pending step"
         );
         self.awaiting = None;

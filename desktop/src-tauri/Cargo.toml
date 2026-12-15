@@ -17,7 +17,6 @@ skydive-protocol = { path = "../../crates/protocol" }
 skydive-brain = { path = "../../crates/brain" }
 skydive-platform = { path = "../../crates/platform" }
 tauri = { version = "2", features = ["tray-icon"] }
-tauri-plugin-dialog = "2"
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "sync", "time"] }
 tokio-tungstenite = "0.30"
 async-trait = "0.1"

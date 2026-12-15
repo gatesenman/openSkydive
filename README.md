@@ -1,7 +1,8 @@
 # openSkydive
 
 A desktop guide that shows the next step in a window you choose. Guide teaches,
-Dry-run previews, and Drive can carry out a narrowly scoped action you approve.
+Dry-run previews, and Drive can carry out narrowly scoped actions, asking first
+when the action is risky.
 Inspired by Freefall; this is an independent implementation.
 
 See [the design](docs/DESIGN.md) for the product and trust boundaries.
@@ -33,7 +34,7 @@ building the WebView assets. Keep `openskydive-brain.exe` beside
 observations, planner actions and receipts over an authenticated loopback
 WebSocket v1. Native execution and approvals stay in the desktop process.
 Run `scripts/windows-e2e.ps1` in an interactive PowerShell session to open a
-disposable Notepad document, launch Calculator, exercise all three modes and
+disposable Notepad document, launch Calculator, exercise all four modes and
 both multi-step workflows with the offline planner, and launch the built app
 for visual review. Close any existing Calculator windows first. No provider
 credentials are needed. Select All uses UI Automation when the editor supports
@@ -41,7 +42,7 @@ it. If Windows refuses to foreground a target for mouse or keyboard fallback,
 Drive stops rather than sending input to another window.
 
 Try `compute 12+30` in a fresh Calculator window or `type and select hello`
-in a disposable Notepad document. Drive asks you to approve every action,
-including each step of a multi-step request. It stops after at most eight
+in a disposable Notepad document. Drive runs low-risk actions automatically
+and asks inline before a risky or unfamiliar action. It stops after at most eight
 actions. The planner's completion message does not prove that an arbitrary
 action had its intended effect.

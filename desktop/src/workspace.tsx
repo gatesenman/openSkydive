@@ -7,7 +7,7 @@ import { useFloatingWindow } from "./floating";
 import { usePerception } from "./perception";
 import type { Mode } from "./protocol";
 import { SettingsDialog } from "./settings";
-import { defaults, finishTurn, loadSettings, modelLabel, modes, providers, receiveUpdate, statusMessage } from "./workspace-state";
+import { defaults, finishTurn, loadSettings, modelLabel, modes, providers, receiveUpdate, runsAutomatically, statusMessage } from "./workspace-state";
 import type { PanelUpdate, Provider, TargetWindow, Theme, Turn } from "./workspace-state";
 
 const avatar = new URL("../icon.svg", import.meta.url).href;
@@ -63,11 +63,19 @@ export function Workspace() {
   function edit(id: string, update: (turn: Turn) => Turn) {
     setTurns(existing => existing.map(turn => turn.id === id ? update(turn) : turn));
   }
-  function apply(id: string, update: PanelUpdate) {
-    edit(id, turn => receiveUpdate(turn, update));
-    if (!update.proposal?.needs_approval) {
-      setActive(undefined);
-      if (update.proposal?.mode === "drive" || update.proposal?.mode === "background" || !update.proposal) current.current = undefined;
+  async function apply(run: { id: string; revision: number }, update: PanelUpdate) {
+    while (revision.current === run.revision) {
+      const next = update;
+      edit(run.id, turn => receiveUpdate(turn, next));
+      if (next.proposal && runsAutomatically(next.proposal)) {
+        update = await invoke<PanelUpdate>("execute_automatic", { id: next.proposal.id });
+      } else {
+        if (!next.proposal?.needs_approval) {
+          setActive(undefined);
+          if (next.proposal?.mode === "drive" || next.proposal?.mode === "background" || !next.proposal) current.current = undefined;
+        }
+        return;
+      }
     }
   }
 
@@ -101,7 +109,7 @@ export function Workspace() {
     setActive(id);
     void perform(run, async () => {
       const update = await invoke<PanelUpdate>("propose", { request: { window: target, request, mode }, settings });
-      if (revision.current === run.revision) apply(id, update);
+      await apply(run, update);
     });
   }
 
@@ -122,7 +130,7 @@ export function Workspace() {
         setActive(undefined);
       } else {
         const update = await invoke<PanelUpdate>("approve", { id });
-        if (revision.current === run.revision) apply(run.id, update);
+        await apply(run, update);
       }
     });
   }
@@ -216,7 +224,7 @@ export function Workspace() {
               {perception.enabled && <span> · Stop</span>}
             </button>
           </div>
-          <div className="composer-hint"><span>{mode === "background" ? "Accessibility only. Every action asks first." : mode === "drive" ? "Every action asks first." : "Preview only. No input."}</span><button type="button" onClick={() => void stop()} title="Stop or clear the highlight"><kbd>Esc</kbd> ×2 to stop</button></div>
+          <div className="composer-hint"><span>{mode === "background" ? "Accessibility only. Every action asks first." : mode === "drive" ? "Risky actions ask first." : "Preview only. No input."}</span><button type="button" onClick={() => void stop()} title="Stop or clear the highlight"><kbd>Esc</kbd> ×2 to stop</button></div>
         </footer>
         {settingsOpen && <SettingsDialog settings={settings} setSettings={setSettings} theme={theme} setTheme={setTheme} close={() => setSettingsOpen(false)} />}
       </>}
