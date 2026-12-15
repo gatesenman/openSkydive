@@ -16,6 +16,7 @@ observation and Drive currently work only on Windows.
 ```sh
 cargo run -p openskydive -- doctor
 cargo run -p openskydive -- demo
+cargo build -p openskydive-desktop --bin openskydive-brain
 cd desktop
 npm ci
 npm run tauri dev
@@ -26,7 +27,11 @@ To test or build without the dev server, first run `npm run build` in
 `cargo test --workspace` and
 `cargo run -p skydive-protocol --bin export -- --check` for generated bindings.
 
-On Windows, `npm run tauri build` from `desktop` builds the local executable.
+To run the Windows debug app, run `cargo build -p openskydive-desktop` after
+building the WebView assets. Keep `openskydive-brain.exe` beside
+`openskydive-desktop.exe`. The app starts the brain on demand and exchanges
+observations, planner actions and receipts over an authenticated loopback
+WebSocket v1. Native execution and approvals stay in the desktop process.
 Run `scripts/windows-e2e.ps1` in an interactive PowerShell session to open a
 disposable Notepad document, launch Calculator, exercise all three modes and
 both multi-step workflows with the offline planner, and launch the built app

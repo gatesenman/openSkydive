@@ -7,6 +7,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $binary = Join-Path (Split-Path -Parent $PSScriptRoot) "target\$Profile\openskydive-desktop.exe"
 if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw "Build the desktop binary first: $binary" }
+$brain = Join-Path (Split-Path -Parent $binary) 'openskydive-brain.exe'
+if (-not (Test-Path -LiteralPath $brain -PathType Leaf)) { throw "Build the companion brain first: $brain" }
 $root = Split-Path -Parent $PSScriptRoot
 $file = Join-Path $Evidence "openskydive-$([guid]::NewGuid().ToString('N')).txt"
 New-Item -ItemType Directory -Path $Evidence -Force | Out-Null

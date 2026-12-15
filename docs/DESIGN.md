@@ -17,10 +17,16 @@ or verified. The first reference workflow is inserting text into a test editor.
 
 Tauri 2 hosts a React/TypeScript panel and a click-through overlay. The Rust
 host owns native window identity, capture, accessibility, local consent,
-cancellation and input. It embeds the Rust brain in-process and communicates
-with the panel through Tauri IPC; there is no sidecar or listening socket.
-The brain manages one task at a time, adapts planners and proposes actions.
-Only the native platform adapter can post input.
+cancellation and input, and communicates with the panel through Tauri IPC.
+For each task, the host starts a Rust `openskydive-brain` companion and connects
+to its ephemeral IPv4 loopback WebSocket at `/v1/session`. The versioned
+hello is bound to that child by one-time nonces shared over inherited pipes;
+the child loads provider credentials directly from the OS keychain. The
+connection carries JSON observations, action receipts, candidate actions and
+errors. Model actions are parsed in the child and deserialized and validated
+again by the host. The host owns the task state machine and gate and is the
+only process that can post input. This first split does not carry live media
+or implement the Freefall wire format.
 
 The platform trait isolates window listing, observation, revalidation and the
 small input surface. Windows UI Automation is the first real accessibility

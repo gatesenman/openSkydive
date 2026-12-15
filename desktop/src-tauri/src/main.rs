@@ -3,9 +3,10 @@
 mod perception;
 
 use anyhow::{Context, Result};
+use openskydive_desktop::{Provider, Settings, brain_link::BrainClient};
 use perception::Perception;
-use serde::{Deserialize, Serialize};
-use skydive_brain::{Demo, HttpPlanner, Pending, Run, Step, Vendor};
+use serde::Serialize;
+use skydive_brain::{Pending, Run, Step};
 use skydive_platform::{Native, Platform, Window};
 use skydive_protocol::{Action, Observation, Request, Status, Update};
 use std::sync::{
@@ -46,7 +47,7 @@ impl Task {
 
 struct Flow {
     run: Run,
-    planner: Option<HttpPlanner>,
+    planner: BrainClient,
     share_image: bool,
     show_image: bool,
 }
@@ -76,60 +77,6 @@ impl PresentedUpdate {
             receipt: None,
             warning: None,
         }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Provider {
-    Demo,
-    OpenAi,
-    Anthropic,
-    Gemini,
-}
-
-#[derive(Deserialize)]
-struct Settings {
-    provider: Provider,
-    endpoint: String,
-    model: String,
-    share_image: bool,
-    #[serde(default)]
-    show_image: bool,
-}
-
-impl Settings {
-    fn entry(&self) -> Result<keyring::Entry> {
-        let vendor = match self.provider {
-            Provider::Demo => anyhow::bail!("Demo does not use a key"),
-            Provider::OpenAi => "openai",
-            Provider::Anthropic => "anthropic",
-            Provider::Gemini => "gemini",
-        };
-        Ok(keyring::Entry::new(
-            "openSkydive",
-            &format!("{vendor}:{}", self.endpoint.trim()),
-        )?)
-    }
-
-    fn planner(&self) -> Result<Option<HttpPlanner>> {
-        let vendor = match self.provider {
-            Provider::Demo => return Ok(None),
-            Provider::OpenAi => Vendor::OpenAi,
-            Provider::Anthropic => Vendor::Anthropic,
-            Provider::Gemini => Vendor::Gemini,
-        };
-        let key = match self.entry()?.get_password() {
-            Ok(key) => Some(key),
-            Err(keyring::Error::NoEntry) => None,
-            Err(_) => anyhow::bail!("Cannot read the OS keychain"),
-        };
-        Ok(Some(HttpPlanner::new(
-            vendor,
-            &self.endpoint,
-            self.model.clone(),
-            key.as_deref(),
-        )?))
     }
 }
 
@@ -287,18 +234,20 @@ async fn propose(
     let target = request.window.clone();
     let app_handle = app.clone();
     let active = task.clone();
-    let (observation, planner) = tauri::async_runtime::spawn_blocking(move || {
+    let observation = tauri::async_runtime::spawn_blocking(move || {
         let state = app_handle.state::<Session>();
         let _execution = state.1.lock().unwrap();
         anyhow::ensure!(!active.stopped.load(Ordering::SeqCst), "Task was stopped");
-        Ok::<_, anyhow::Error>((
-            observe_for_panel(&target, show_image, share_image)?,
-            settings.planner()?,
-        ))
+        observe_for_panel(&target, show_image, share_image)
     })
     .await
     .map_err(error)?
     .map_err(error)?;
+    let planner = task
+        .until_cancelled(BrainClient::spawn(settings))
+        .await
+        .ok_or("Task was stopped")?
+        .map_err(error)?;
     advance(
         &app,
         &task,
@@ -322,13 +271,9 @@ async fn advance(
     status: Status,
 ) -> Result<PresentedUpdate, String> {
     let thumbnail = panel_thumbnail(&mut observation, flow.show_image, flow.share_image);
-    let provider: &dyn skydive_brain::Planner = match &flow.planner {
-        Some(p) => p,
-        None => &Demo,
-    };
     let step = flow.run.completed();
     let next = task
-        .until_cancelled(flow.run.next(&observation, provider, &task.stopped))
+        .until_cancelled(flow.run.next(&observation, &flow.planner, &task.stopped))
         .await
         .unwrap_or(Ok(Step::Finished(Status::Stopped, None)))
         .map_err(error)?;
