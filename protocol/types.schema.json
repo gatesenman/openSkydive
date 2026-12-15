@@ -1,0 +1,446 @@
+{
+  "action": {
+    "$defs": {
+      "Rect": {
+        "additionalProperties": false,
+        "properties": {
+          "height": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "width": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "x": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "y": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "width",
+          "height"
+        ],
+        "type": "object"
+      },
+      "Target": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "element",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "visual",
+                "type": "string"
+              },
+              "rect": {
+                "$ref": "#/$defs/Rect"
+              }
+            },
+            "required": [
+              "kind",
+              "rect"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "oneOf": [
+      {
+        "additionalProperties": false,
+        "properties": {
+          "intent": {
+            "type": "string"
+          },
+          "kind": {
+            "const": "highlight",
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/$defs/Target"
+          }
+        },
+        "required": [
+          "kind",
+          "target",
+          "intent"
+        ],
+        "type": "object"
+      },
+      {
+        "additionalProperties": false,
+        "properties": {
+          "element": {
+            "type": "string"
+          },
+          "intent": {
+            "type": "string"
+          },
+          "kind": {
+            "const": "type_text",
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "element",
+          "text",
+          "intent"
+        ],
+        "type": "object"
+      }
+    ],
+    "title": "Action"
+  },
+  "observation": {
+    "$defs": {
+      "Element": {
+        "additionalProperties": false,
+        "properties": {
+          "editable": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "rect": {
+            "$ref": "#/$defs/Rect"
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "editable",
+          "rect"
+        ],
+        "type": "object"
+      },
+      "Rect": {
+        "additionalProperties": false,
+        "properties": {
+          "height": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "width": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "x": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "y": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "width",
+          "height"
+        ],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "elements": {
+        "items": {
+          "$ref": "#/$defs/Element"
+        },
+        "type": "array"
+      },
+      "height": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "jpeg": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "snapshot": {
+        "type": "string"
+      },
+      "width": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "window": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "window",
+      "snapshot",
+      "width",
+      "height",
+      "elements"
+    ],
+    "title": "Observation",
+    "type": "object"
+  },
+  "proposal": {
+    "$defs": {
+      "Action": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "intent": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "highlight",
+                "type": "string"
+              },
+              "target": {
+                "$ref": "#/$defs/Target"
+              }
+            },
+            "required": [
+              "kind",
+              "target",
+              "intent"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "element": {
+                "type": "string"
+              },
+              "intent": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "type_text",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "element",
+              "text",
+              "intent"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Mode": {
+        "enum": [
+          "guide",
+          "dry-run",
+          "drive"
+        ],
+        "type": "string"
+      },
+      "Rect": {
+        "additionalProperties": false,
+        "properties": {
+          "height": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "width": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "x": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "y": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "x",
+          "y",
+          "width",
+          "height"
+        ],
+        "type": "object"
+      },
+      "Target": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "element",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "visual",
+                "type": "string"
+              },
+              "rect": {
+                "$ref": "#/$defs/Rect"
+              }
+            },
+            "required": [
+              "kind",
+              "rect"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "action": {
+        "$ref": "#/$defs/Action"
+      },
+      "id": {
+        "type": "string"
+      },
+      "mode": {
+        "$ref": "#/$defs/Mode"
+      },
+      "needs_approval": {
+        "type": "boolean"
+      },
+      "rect": {
+        "$ref": "#/$defs/Rect"
+      },
+      "snapshot": {
+        "type": "string"
+      },
+      "window": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "mode",
+      "window",
+      "snapshot",
+      "action",
+      "rect",
+      "needs_approval"
+    ],
+    "title": "Proposal",
+    "type": "object"
+  },
+  "request": {
+    "$defs": {
+      "Mode": {
+        "enum": [
+          "guide",
+          "dry-run",
+          "drive"
+        ],
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": false,
+    "properties": {
+      "mode": {
+        "$ref": "#/$defs/Mode"
+      },
+      "request": {
+        "type": "string"
+      },
+      "window": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "mode",
+      "window",
+      "request"
+    ],
+    "title": "Request",
+    "type": "object"
+  },
+  "status": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "enum": [
+      "preview",
+      "verified",
+      "unverified",
+      "denied",
+      "stopped"
+    ],
+    "title": "Status",
+    "type": "string"
+  },
+  "version": 1
+}

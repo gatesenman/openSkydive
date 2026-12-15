@@ -1,0 +1,11 @@
+[package]
+name = "skydive-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+schemars = "1"
+ts-rs = { version = "12", features = ["no-serde-warnings"] }

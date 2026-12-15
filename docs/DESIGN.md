@@ -1,0 +1,73 @@
+# openSkydive design
+
+## Product
+
+Choose one window, type a request, and see the next step and its target. After an
+action, inspect the same window again so “command sent” is not presented as
+“task verified.” The desktop panel explains when the target cannot be reached
+or verified. The first reference workflow is inserting text into a test editor.
+
+| Mode | Behavior |
+| --- | --- |
+| Guide | Explain and highlight; the person performs the step. Re-observe on request. |
+| Dry-run | Preview the proposed operation; send no input. |
+| Drive | Wait for human approval before a write; revalidate the window and target, perform the write, and verify it from a new observation. |
+
+## Architecture
+
+Tauri 2 hosts a React/TypeScript panel and a click-through overlay. The Rust
+host owns native window identity, capture, accessibility, local consent,
+cancellation and input. It embeds the Rust brain in-process and communicates
+with the panel through Tauri IPC; there is no sidecar or listening socket.
+The brain manages one task at a time, adapts planners and proposes actions.
+Only the native platform adapter can post input.
+
+The platform trait isolates window listing, observation, revalidation and the
+small input surface. Windows UI Automation is the first real accessibility
+adapter. macOS AX and Linux AT-SPI report unavailable capabilities until those
+adapters can be verified. A cross-platform build does not imply parity of OS
+permissions, global hotkeys, or accessible input.
+
+## Contract
+
+`crates/protocol` defines v1 types in Rust. Serde validates the shape of model
+actions; policy validates bounds and safety. Schemars and ts-rs export
+`protocol/types.schema.json` and `desktop/src/protocol.ts` from the same types.
+A task has a mode, request and selected window. Observation returns a fresh ID,
+dimensions, optional window image and semantic elements. Rectangles are in
+window-relative physical pixels; the native host converts them for the overlay.
+References to elements are bound to the current observation. A coordinate
+fallback can guide the user, but does not authorize blind writes.
+
+Stages: start → observe → plan → policy/preview → approval (Drive) → apply →
+re-observe → verify → finish. Model providers stream a narrow JSONL action
+language; the brain parses complete bounded records and rejects unknown keys,
+actions and malformed targets. Cancellation takes precedence over an
+in-flight proposal or stale approval. Preview is not execution.
+
+## Safety and privacy
+
+- Share only the explicitly selected window; do not capture unrelated windows.
+  Treat all observed pixels and accessibility strings as untrusted data.
+- Guide and Dry-run have no input code path. Drive starts with a single text
+  insertion into an editable non-password field. No shell, key sequences,
+  clipboard mutation, downloads, generic clicks or automated submit.
+- For a write, show the exact text and destination and require an affirmative
+  approval bound to the current proposal. The native side checks separately;
+  a provider message is not permission. Revalidate target identity and focus
+  before writing; refuse ambiguity or missing capability.
+- Escape twice initiates a native stop independently of model responsiveness.
+  The UI also has a Stop button. A completed write cannot be undone by Stop.
+- Store provider keys in the OS keychain. Do not put them in prompts, telemetry
+  or command history. Make remote-provider media sharing explicit. The offline
+  demo uses no provider key and no cloud service.
+
+## Milestones
+
+1. Design, schema, generated declarations and project boundaries.
+2. Brain, replayable demo, provider adapters, policy and protocol tests.
+3. Native desktop shell, overlay/approval, Windows platform implementation.
+4. Scripted Windows E2E against a disposable editor, screenshot evidence;
+   build and capability checks on macOS and Linux remain separate.
+5. Push-to-talk, more platform adapters and opt-in integrations after the
+   selected-window loop is reliable.
