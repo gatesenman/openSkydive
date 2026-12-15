@@ -1,0 +1,462 @@
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use cpal::{
+    FromSample, Sample, SampleFormat, SizedSample,
+    traits::{DeviceTrait, HostTrait, StreamTrait},
+};
+use openskydive_desktop::{Settings, brain_link::BrainClient};
+use skydive_protocol::media::AUDIO_RATE;
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+use tokio::sync::{mpsc, oneshot, watch};
+
+const CHUNK_SAMPLES: usize = AUDIO_RATE as usize / 50;
+const CHUNK_BYTES: usize = CHUNK_SAMPLES * 2;
+const MAX_CHUNKS: usize = 30 * 50;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Signal {
+    Listen,
+    Finish,
+    Cancel,
+}
+
+#[derive(Default)]
+pub struct Voice(Mutex<Option<(u64, watch::Sender<Signal>)>>);
+
+#[derive(Default)]
+pub struct Speaker {
+    current: Mutex<Option<watch::Sender<bool>>>,
+    playback: Arc<Mutex<()>>,
+}
+
+impl Speaker {
+    pub fn stop(&self) {
+        if let Some(previous) = self.current.lock().unwrap().take() {
+            let _ = previous.send(true);
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn speak_reply(
+    window: WebviewWindow,
+    app: AppHandle,
+    settings: Settings,
+    text: String,
+    provider: bool,
+) -> Result<(), String> {
+    super::require_main(&window)?;
+    if text.trim().is_empty() || text.chars().count() > 500 || text.contains('\0') {
+        return Err("Invalid spoken reply".into());
+    }
+    let speaker = app.state::<Speaker>();
+    let (tx, mut signal) = watch::channel(false);
+    if let Some(previous) = speaker.current.lock().unwrap().replace(tx) {
+        let _ = previous.send(true);
+    }
+    let playback = speaker.playback.clone();
+    let mut stop = signal.clone();
+    let requested = async {
+        let pcm = if provider {
+            Some(
+                BrainClient::spawn(settings)
+                    .await?
+                    .speak(text.clone())
+                    .await?,
+            )
+        } else {
+            None
+        };
+        tauri::async_runtime::spawn_blocking(move || {
+            let _guard = playback.lock().unwrap();
+            if *stop.borrow_and_update() {
+                return Ok(());
+            }
+            play_reply(&text, pcm.as_deref(), || *stop.borrow())
+        })
+        .await?
+    };
+    tokio::select! {
+        _ = signal.wait_for(|cancelled| *cancelled) => Ok(()),
+        result = requested => result.map_err(super::error),
+    }
+}
+
+#[cfg(windows)]
+fn play_reply(text: &str, pcm: Option<&[u8]>, stopped: impl Fn() -> bool) -> Result<()> {
+    use windows::{
+        Win32::{
+            Media::{
+                Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT},
+                Speech::{
+                    ISpeechVoice, SVSFIsNotXML, SVSFPurgeBeforeSpeak, SVSFlagsAsync, SpVoice,
+                    SpeechVoiceSpeakFlags,
+                },
+            },
+            System::Com::{
+                CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+                CoUninitialize,
+            },
+        },
+        core::{BSTR, PCWSTR},
+    };
+    if let Some(pcm) = pcm {
+        let wav = openskydive_desktop::speech::wav(pcm);
+        ensure!(
+            unsafe {
+                PlaySoundW(
+                    PCWSTR(wav.as_ptr().cast()),
+                    None,
+                    SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
+                )
+            }
+            .as_bool(),
+            "Windows could not play the provider's spoken reply"
+        );
+        let start = std::time::Instant::now();
+        let length = Duration::from_secs_f64(pcm.len() as f64 / f64::from(AUDIO_RATE * 2));
+        while !stopped() && start.elapsed() < length {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        unsafe {
+            let _ = PlaySoundW(PCWSTR::null(), None, SND_ASYNC);
+        }
+        return Ok(());
+    }
+    unsafe {
+        struct Apartment;
+        impl Drop for Apartment {
+            fn drop(&mut self) {
+                unsafe { CoUninitialize() }
+            }
+        }
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        let _apartment = Apartment;
+        let voice: ISpeechVoice = CoCreateInstance(&SpVoice, None, CLSCTX_INPROC_SERVER)?;
+        voice.Speak(
+            &BSTR::from(text),
+            SpeechVoiceSpeakFlags(SVSFlagsAsync.0 | SVSFIsNotXML.0),
+        )?;
+        while !stopped() {
+            if voice.WaitUntilDone(30)?.0 != 0 {
+                return Ok(());
+            }
+        }
+        voice.Speak(&BSTR::new(), SVSFPurgeBeforeSpeak)?;
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn play_reply(_: &str, _: Option<&[u8]>, _: impl Fn() -> bool) -> Result<()> {
+    bail!("Spoken replies are available on Windows")
+}
+
+impl Voice {
+    pub fn stop(&self) {
+        if let Some((_, signal)) = self.0.lock().unwrap().take() {
+            let _ = signal.send(Signal::Cancel);
+        }
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+struct Update {
+    id: u64,
+    state: &'static str,
+    text: String,
+}
+
+fn emit(app: &AppHandle, id: u64, state: &'static str, text: String) {
+    let _ = app.emit_to("main", "voice-update", Update { id, state, text });
+}
+
+#[tauri::command]
+pub fn voice_start(
+    window: WebviewWindow,
+    app: AppHandle,
+    id: u64,
+    settings: Settings,
+) -> Result<(), String> {
+    super::require_main(&window)?;
+    app.state::<Speaker>().stop();
+    let (tx, mut signal) = watch::channel(Signal::Listen);
+    let state = app.state::<Voice>();
+    let mut current = state.0.lock().unwrap();
+    if let Some((_, previous)) = current.replace((id, tx)) {
+        let _ = previous.send(Signal::Cancel);
+    }
+    drop(current);
+    tauri::async_runtime::spawn(async move {
+        let mut input_signal = signal.clone();
+        let cancel = async {
+            let _ = signal.wait_for(|value| *value == Signal::Cancel).await;
+        };
+        let result = tokio::select! {
+            biased;
+            _ = cancel => return,
+            result = capture_and_transcribe(&app, id, settings, &mut input_signal) => result,
+        };
+        let state = app.state::<Voice>();
+        let mut current = state.0.lock().unwrap();
+        if current.as_ref().is_some_and(|(active, _)| *active == id) {
+            current.take();
+            match result {
+                Ok(text) => emit(&app, id, "final", text),
+                Err(err) => emit(&app, id, "error", err.to_string()),
+            }
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn voice_finish(window: WebviewWindow, app: AppHandle, id: u64) -> Result<(), String> {
+    super::require_main(&window)?;
+    let state = app.state::<Voice>();
+    if let Some((_, signal)) = state
+        .0
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|(active, _)| *active == id)
+    {
+        let _ = signal.send(Signal::Finish);
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Endpoint {
+    spoken: bool,
+    quiet_chunks: usize,
+}
+
+impl Endpoint {
+    fn push(&mut self, bytes: &[u8]) -> bool {
+        let energy = bytes
+            .chunks_exact(2)
+            .map(|p| {
+                let level = f64::from(i16::from_le_bytes([p[0], p[1]]));
+                level * level
+            })
+            .sum::<f64>()
+            / CHUNK_SAMPLES as f64;
+        if energy > 420.0_f64.powi(2) {
+            self.spoken = true;
+            self.quiet_chunks = 0;
+        } else if self.spoken {
+            self.quiet_chunks += 1;
+        }
+        self.quiet_chunks >= 40
+    }
+}
+
+async fn capture_and_transcribe(
+    app: &AppHandle,
+    id: u64,
+    settings: Settings,
+    signal: &mut watch::Receiver<Signal>,
+) -> Result<String> {
+    let client = BrainClient::spawn(settings).await?;
+    client.start_voice().await?;
+    if *signal.borrow() != Signal::Listen {
+        return Ok(String::new());
+    }
+    let (chunks, mut input) = mpsc::channel(450);
+    let (drop_stream, finished) = oneshot::channel::<()>();
+    let (started, ready) = oneshot::channel();
+    let overflow = Arc::new(AtomicBool::new(false));
+    let failed = overflow.clone();
+    let listening = signal.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let stream = microphone(chunks, failed, listening);
+        match stream {
+            Ok(stream) => {
+                if started.send(Ok(())).is_ok() {
+                    let _ = finished.blocking_recv();
+                }
+                drop(stream);
+            }
+            Err(error) => {
+                let _ = started.send(Err(error));
+            }
+        }
+    });
+    ready.await??;
+    emit(app, id, "listening", String::new());
+    let mut endpoint = Endpoint::default();
+    let mut sent = 0;
+    let limit = tokio::time::sleep(Duration::from_secs(30));
+    tokio::pin!(limit);
+    loop {
+        let payload = tokio::select! {
+            biased;
+            _ = &mut limit => break,
+            _ = signal.wait_for(|value| *value != Signal::Listen) => break,
+            frame = input.recv() => frame.context("Microphone capture ended")?,
+        };
+        ensure!(
+            !overflow.load(Ordering::Relaxed),
+            "Microphone stream overran or stopped"
+        );
+        let end = endpoint.push(&payload);
+        client.audio(&payload).await?;
+        sent += 1;
+        if end || sent == MAX_CHUNKS {
+            break;
+        }
+        if endpoint.spoken && sent % 65 == 0 {
+            let partial = client.transcript(false).await;
+            if let Ok(text) = partial {
+                if !text.is_empty() && *signal.borrow() == Signal::Listen {
+                    emit(app, id, "partial", text);
+                }
+            }
+        }
+    }
+    drop(drop_stream);
+    while sent < MAX_CHUNKS {
+        let Ok(payload) = input.try_recv() else { break };
+        let end = endpoint.push(&payload);
+        client.audio(&payload).await?;
+        sent += 1;
+        if end {
+            break;
+        }
+    }
+    ensure!(
+        !overflow.load(Ordering::Relaxed),
+        "Microphone stream overran or stopped"
+    );
+    if !endpoint.spoken {
+        return Ok(String::new());
+    }
+    emit(app, id, "transcribing", String::new());
+    client.transcript(true).await
+}
+
+fn microphone(
+    output: mpsc::Sender<Vec<u8>>,
+    failed: Arc<AtomicBool>,
+    listening: watch::Receiver<Signal>,
+) -> Result<cpal::Stream> {
+    let device = cpal::default_host()
+        .default_input_device()
+        .context("No microphone is available")?;
+    let supported = device
+        .default_input_config()
+        .context("Cannot read microphone format")?;
+    let config = supported.config();
+    fn stream<T: SizedSample + Sample>(
+        device: &cpal::Device,
+        config: &cpal::StreamConfig,
+        output: mpsc::Sender<Vec<u8>>,
+        failed: Arc<AtomicBool>,
+        listening: watch::Receiver<Signal>,
+    ) -> Result<cpal::Stream>
+    where
+        f32: FromSample<T>,
+    {
+        let mut converter = Converter::new(config.sample_rate.0, usize::from(config.channels));
+        let stream_error = failed.clone();
+        Ok(device.build_input_stream(
+            config,
+            move |samples: &[T], _| {
+                if *listening.borrow() != Signal::Listen {
+                    return;
+                }
+                converter.push(samples, |chunk| {
+                    if let Err(mpsc::error::TrySendError::Full(_)) = output.try_send(chunk) {
+                        failed.store(true, Ordering::Relaxed);
+                    }
+                });
+            },
+            move |_| {
+                stream_error.store(true, Ordering::Relaxed);
+            },
+            None,
+        )?)
+    }
+    let stream = match supported.sample_format() {
+        SampleFormat::F32 => stream::<f32>(&device, &config, output, failed, listening),
+        SampleFormat::I16 => stream::<i16>(&device, &config, output, failed, listening),
+        SampleFormat::U16 => stream::<u16>(&device, &config, output, failed, listening),
+        _ => bail!("Unsupported microphone sample format"),
+    }
+    .map_err(|_| anyhow!("Cannot open microphone; check OS microphone permissions"))?;
+    stream.play().context("Cannot start microphone")?;
+    Ok(stream)
+}
+
+struct Converter {
+    rate: u32,
+    channels: usize,
+    phase: u32,
+    chunk: Vec<u8>,
+}
+
+impl Converter {
+    fn new(rate: u32, channels: usize) -> Self {
+        Self {
+            rate,
+            channels,
+            phase: 0,
+            chunk: Vec::with_capacity(CHUNK_BYTES),
+        }
+    }
+
+    fn push<T: Sample>(&mut self, samples: &[T], mut emit: impl FnMut(Vec<u8>))
+    where
+        f32: FromSample<T>,
+    {
+        for frame in samples.chunks_exact(self.channels) {
+            let mono =
+                frame.iter().copied().map(f32::from_sample).sum::<f32>() / self.channels as f32;
+            self.phase += AUDIO_RATE;
+            while self.phase >= self.rate {
+                self.phase -= self.rate;
+                self.chunk
+                    .extend_from_slice(&i16::from_sample(mono.clamp(-1.0, 1.0)).to_le_bytes());
+                if self.chunk.len() == CHUNK_BYTES {
+                    emit(std::mem::replace(
+                        &mut self.chunk,
+                        Vec::with_capacity(CHUNK_BYTES),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stereo_48khz_converts_to_20ms_pcm_chunks() {
+        let mut converter = Converter::new(48_000, 2);
+        let mut chunks = Vec::new();
+        converter.push(&[0.5_f32; 960 * 2], |chunk| chunks.push(chunk));
+        assert_eq!(chunks, vec![16_384_i16.to_le_bytes().repeat(CHUNK_SAMPLES)]);
+    }
+
+    #[test]
+    fn endpoint_requires_speech_then_eight_hundred_ms_of_silence() {
+        let mut endpoint = Endpoint::default();
+        for _ in 0..50 {
+            assert!(!endpoint.push(&[0; CHUNK_BYTES]));
+        }
+        assert!(!endpoint.push(&1000_i16.to_le_bytes().repeat(CHUNK_SAMPLES)));
+        for _ in 0..39 {
+            assert!(!endpoint.push(&[0; CHUNK_BYTES]));
+        }
+        assert!(endpoint.push(&[0; CHUNK_BYTES]));
+    }
+}

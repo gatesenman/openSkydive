@@ -1,10 +1,11 @@
 pub mod brain_link;
+pub mod speech;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use skydive_brain::{Demo, HttpPlanner, Planner, Vendor};
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Provider {
     Demo,
@@ -13,7 +14,7 @@ pub enum Provider {
     Gemini,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Settings {
     pub provider: Provider,
     pub endpoint: String,
@@ -44,16 +45,20 @@ impl Settings {
             Provider::Anthropic => Vendor::Anthropic,
             Provider::Gemini => Vendor::Gemini,
         };
-        let key = match self.entry()?.get_password() {
-            Ok(key) => Some(key),
-            Err(keyring::Error::NoEntry) => None,
-            Err(_) => anyhow::bail!("Cannot read the OS keychain"),
-        };
+        let key = self.key()?;
         Ok(Box::new(HttpPlanner::new(
             vendor,
             &self.endpoint,
             self.model.clone(),
             key.as_deref(),
         )?))
+    }
+
+    fn key(&self) -> Result<Option<String>> {
+        match self.entry()?.get_password() {
+            Ok(key) => Ok(Some(key)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(_) => anyhow::bail!("Cannot read the OS keychain"),
+        }
     }
 }

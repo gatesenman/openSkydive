@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod perception;
+mod voice;
 
 use anyhow::{Context, Result};
 use openskydive_desktop::{Provider, Settings, brain_link::BrainClient};
@@ -132,6 +133,8 @@ fn stop_current(app: &AppHandle) {
         task.cancel();
     }
     dismiss(app);
+    app.state::<voice::Voice>().stop();
+    app.state::<voice::Speaker>().stop();
     app.state::<Perception>().stop(None);
     let _ = app.emit_to("main", "task-stopped", ());
 }
@@ -546,11 +549,25 @@ async fn reobserve(window: WebviewWindow, target: String) -> Result<usize, Strin
 #[cfg(windows)]
 fn watch_escape(app: AppHandle) {
     use std::time::Duration;
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_SHIFT, VK_SPACE,
+    };
     std::thread::spawn(move || {
         let mut held = false;
+        let mut talking = false;
         let mut first: Option<Instant> = None;
         loop {
+            let key_down = |key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| unsafe {
+                GetAsyncKeyState(i32::from(key.0)) < 0
+            };
+            let push = key_down(VK_CONTROL)
+                && key_down(VK_SPACE)
+                && !key_down(VK_SHIFT)
+                && !key_down(VK_MENU);
+            if talking != push {
+                talking = push;
+                let _ = app.emit_to("main", "voice-hotkey", push);
+            }
             let down = unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) } < 0;
             if down && !held {
                 if first
@@ -573,6 +590,8 @@ fn main() {
     tauri::Builder::default()
         .manage(Session::default())
         .manage(Perception::default())
+        .manage(voice::Voice::default())
+        .manage(voice::Speaker::default())
         .invoke_handler(tauri::generate_handler![
             list_windows,
             save_key,
@@ -580,6 +599,9 @@ fn main() {
             propose,
             approve,
             execute_automatic,
+            voice::voice_start,
+            voice::voice_finish,
+            voice::speak_reply,
             reject,
             reobserve,
             start_watching,

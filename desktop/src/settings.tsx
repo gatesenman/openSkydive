@@ -83,6 +83,17 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, close }
               <p>Cloud planners receive your request and the selected window’s accessibility labels and values.</p>
             </>}
           </section>
+          <section className="settings-section">
+            <h3>Voice</h3>
+            <p>Hold Ctrl+Space on Windows or hold the microphone button. Audio is sent to the selected OpenAI-compatible endpoint while you speak; short pauses and release end capture.</p>
+            <label htmlFor="spoken-reply">Spoken replies</label>
+            <select className="field" id="spoken-reply" value={settings.spoken_reply} onChange={event =>
+              setSettings({ ...settings, spoken_reply: event.target.value as Settings["spoken_reply"] })}>
+              <option value="off">Off</option>
+              <option value="local">Local · Windows speech</option>
+              {settings.provider === "open_ai" && <option value="provider">OpenAI-compatible speech provider</option>}
+            </select>
+          </section>
         </div>
         <footer className="settings-footer"><span>Preferences are saved on this device.</span><button type="button" className="button primary" onClick={close}>Done</button></footer>
       </div>

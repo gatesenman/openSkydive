@@ -5,9 +5,10 @@ export type TargetWindow = { id: string; title: string };
 export type Provider = "demo" | "open_ai" | "anthropic" | "gemini";
 export type Settings = {
   provider: Provider; endpoint: string; model: string; share_image: boolean; show_image: boolean;
+  spoken_reply: "off" | "local" | "provider";
 };
 export const defaults: Settings = {
-  provider: "demo", endpoint: "", model: "", share_image: false, show_image: true,
+  provider: "demo", endpoint: "", model: "", share_image: false, show_image: true, spoken_reply: "off",
 };
 export const providers = [
   ["demo", "Offline demo"], ["open_ai", "OpenAI-compatible"], ["anthropic", "Anthropic"], ["gemini", "Gemini"],

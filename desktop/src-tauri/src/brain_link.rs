@@ -1,4 +1,5 @@
 use crate::Settings;
+use crate::speech::{MAX_CAPTURE_BYTES, MAX_VOICE_BYTES, Speech};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -7,7 +8,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use skydive_brain::{Planner, Receipt};
 use skydive_protocol::{
     Action, Observation, Request, Status, command,
-    media::{Frame, Kind},
+    media::{Frame, Kind, MAX_AUDIO_BYTES},
 };
 use std::{
     io::{BufRead, Write},
@@ -57,6 +58,13 @@ enum ClientEvent {
         screen_sequence: Option<u32>,
         receipts: Vec<WireReceipt>,
     },
+    VoiceStart,
+    VoiceTranscript {
+        final_segment: bool,
+    },
+    Speak {
+        text: String,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -64,6 +72,9 @@ enum ClientEvent {
 enum BrainEvent {
     Hello { version: u32, nonce: Uuid },
     Command { line: String },
+    VoiceReady,
+    Transcript { text: String },
+    Spoken,
     Error { message: String },
 }
 
@@ -83,6 +94,7 @@ struct ClientWire {
     socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
     clock: Instant,
     last_screen: Option<(u32, String)>,
+    audio_sequence: u32,
 }
 
 impl BrainClient {
@@ -150,10 +162,83 @@ impl BrainClient {
                 socket: wire,
                 clock: Instant::now(),
                 last_screen: None,
+                audio_sequence: 0,
             }),
             _stdin: stdin,
             _child: child,
         })
+    }
+
+    pub async fn start_voice(&self) -> Result<()> {
+        let mut wire = self.wire.lock().await;
+        send(&mut wire.socket, &ClientEvent::VoiceStart).await?;
+        match receive(&mut wire.socket).await? {
+            BrainEvent::VoiceReady => {
+                wire.audio_sequence = 0;
+                Ok(())
+            }
+            BrainEvent::Error { message } => bail!("{message}"),
+            _ => bail!("Unexpected response to voice start"),
+        }
+    }
+
+    pub async fn audio(&self, payload: &[u8]) -> Result<()> {
+        let mut wire = self.wire.lock().await;
+        let sequence = wire
+            .audio_sequence
+            .checked_add(1)
+            .context("Audio sequence overflow")?;
+        let frame = Frame {
+            kind: Kind::AudioIn,
+            timestamp: wire.clock.elapsed().as_secs_f64(),
+            sequence,
+            payload,
+        }
+        .encode()?;
+        wire.socket.send(Message::Binary(frame.into())).await?;
+        wire.audio_sequence = sequence;
+        Ok(())
+    }
+
+    pub async fn transcript(&self, final_segment: bool) -> Result<String> {
+        let mut wire = self.wire.lock().await;
+        send(
+            &mut wire.socket,
+            &ClientEvent::VoiceTranscript { final_segment },
+        )
+        .await?;
+        match receive(&mut wire.socket).await? {
+            BrainEvent::Transcript { text } => Ok(text),
+            BrainEvent::Error { message } => bail!("{message}"),
+            _ => bail!("Unexpected transcription response"),
+        }
+    }
+
+    pub async fn speak(&self, text: String) -> Result<Vec<u8>> {
+        let mut wire = self.wire.lock().await;
+        send(&mut wire.socket, &ClientEvent::Speak { text }).await?;
+        let mut pcm = Vec::new();
+        let mut previous = None;
+        loop {
+            match receive_message(&mut wire.socket).await? {
+                Some(Message::Binary(bytes)) => {
+                    let frame = Frame::decode(&bytes)?;
+                    ensure!(
+                        frame.kind == Kind::VoiceOut
+                            && pcm.len() + frame.payload.len() <= MAX_VOICE_BYTES,
+                        "Invalid spoken reply frame"
+                    );
+                    previous = Some(media_order(frame, previous)?);
+                    pcm.extend_from_slice(frame.payload);
+                }
+                Some(Message::Text(text)) => match serde_json::from_str(text.as_str())? {
+                    BrainEvent::Spoken if !pcm.is_empty() => return Ok(pcm),
+                    BrainEvent::Error { message } => bail!("{message}"),
+                    _ => bail!("Unexpected speech response"),
+                },
+                _ => bail!("Speech connection closed"),
+            }
+        }
     }
 }
 
@@ -194,7 +279,7 @@ impl Planner for BrainClient {
         match receive(&mut wire.socket).await? {
             BrainEvent::Command { line } => command::decode(&line).context("Invalid brain command"),
             BrainEvent::Error { message } => bail!("{message}"),
-            BrainEvent::Hello { .. } => bail!("Unexpected brain handshake"),
+            _ => bail!("Unexpected planning response"),
         }
     }
 }
@@ -284,19 +369,83 @@ pub fn serve(runtime: tokio::runtime::Runtime) -> Result<()> {
         let allow_screen = bootstrap.settings.share_image
             && !matches!(bootstrap.settings.provider, crate::Provider::Demo);
         let mut screen = None;
+        let mut voice: Option<VoiceCapture> = None;
         while let Some(message) = receive_message(&mut wire).await? {
             let event: ClientEvent = match message {
                 Message::Text(data) => serde_json::from_str(data.as_str())?,
                 Message::Binary(data) => {
                     let frame = Frame::decode(&data)?;
-                    ensure!(
-                        allow_screen && frame.kind == Kind::ScreenJpeg,
-                        "Unexpected media stream"
-                    );
-                    screen = Some(ScreenFrame::receive(frame, screen.as_ref())?);
+                    match frame.kind {
+                        Kind::ScreenJpeg if allow_screen => {
+                            screen = Some(ScreenFrame::receive(frame, screen.as_ref())?)
+                        }
+                        Kind::AudioIn => voice
+                            .as_mut()
+                            .context("Audio frame outside a capture")?
+                            .receive(frame)?,
+                        _ => bail!("Unexpected media stream"),
+                    }
                     continue;
                 }
                 _ => bail!("Unexpected brain message frame"),
+            };
+            let event = match event {
+                ClientEvent::VoiceStart => {
+                    let response = match Speech::new(&bootstrap.settings) {
+                        Ok(speech) => {
+                            voice = Some(VoiceCapture {
+                                speech,
+                                pcm: Vec::new(),
+                                previous: None,
+                            });
+                            BrainEvent::VoiceReady
+                        }
+                        Err(err) => brain_error(err),
+                    };
+                    send(&mut wire, &response).await?;
+                    continue;
+                }
+                ClientEvent::VoiceTranscript { final_segment } => {
+                    let response = if let Some(capture) = voice.as_ref() {
+                        match capture.speech.transcribe(&capture.pcm).await {
+                            Ok(text) => BrainEvent::Transcript { text },
+                            Err(err) => brain_error(err),
+                        }
+                    } else {
+                        brain_error(anyhow::anyhow!("Voice capture is not active"))
+                    };
+                    if final_segment {
+                        voice = None;
+                    }
+                    send(&mut wire, &response).await?;
+                    continue;
+                }
+                ClientEvent::Speak { text } => {
+                    let spoken = match Speech::new(&bootstrap.settings) {
+                        Ok(speech) => speech.synthesize(&text).await,
+                        Err(err) => Err(err),
+                    };
+                    let response = match spoken {
+                        Ok(pcm) => {
+                            for (index, payload) in pcm.chunks(MAX_AUDIO_BYTES).enumerate() {
+                                let sequence = index as u32 + 1;
+                                let frame = Frame {
+                                    kind: Kind::VoiceOut,
+                                    timestamp: index as f64,
+                                    sequence,
+                                    payload,
+                                }
+                                .encode()?;
+                                wire.send(Message::Binary(frame.into())).await?;
+                            }
+                            BrainEvent::Spoken
+                        }
+                        Err(err) => brain_error(err),
+                    };
+                    send(&mut wire, &response).await?;
+                    continue;
+                }
+                event => event,
             };
             let ClientEvent::Observe {
                 request,
@@ -333,14 +482,48 @@ pub fn serve(runtime: tokio::runtime::Runtime) -> Result<()> {
                 .and_then(|action| command::encode(&action).context("Cannot encode brain command"))
             {
                 Ok(line) => BrainEvent::Command { line },
-                Err(error) => BrainEvent::Error {
-                    message: error.to_string(),
-                },
+                Err(error) => brain_error(error),
             };
             send(&mut wire, &response).await?;
         }
         Ok(())
     })
+}
+
+fn brain_error(error: anyhow::Error) -> BrainEvent {
+    BrainEvent::Error {
+        message: error.to_string(),
+    }
+}
+
+struct VoiceCapture {
+    speech: Speech,
+    pcm: Vec<u8>,
+    previous: Option<(u32, f64)>,
+}
+
+impl VoiceCapture {
+    fn receive(&mut self, frame: Frame<'_>) -> Result<()> {
+        ensure!(
+            self.pcm.len() + frame.payload.len() <= MAX_CAPTURE_BYTES,
+            "Voice capture exceeds 30 seconds"
+        );
+        self.previous = Some(media_order(frame, self.previous)?);
+        self.pcm.extend_from_slice(frame.payload);
+        Ok(())
+    }
+}
+
+fn media_order(frame: Frame<'_>, previous: Option<(u32, f64)>) -> Result<(u32, f64)> {
+    ensure!(
+        match previous {
+            Some((sequence, timestamp)) =>
+                sequence.checked_add(1) == Some(frame.sequence) && timestamp <= frame.timestamp,
+            None => frame.sequence == 1,
+        },
+        "Out-of-order audio frame"
+    );
+    Ok((frame.sequence, frame.timestamp))
 }
 
 struct ScreenFrame {

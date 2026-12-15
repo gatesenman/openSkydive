@@ -36,7 +36,14 @@ are parsed in the child and emitted one command per step as a newline-terminated
 the line to a typed action and validates it
 again by the host. The host owns the task state machine and gate and is the
 only process that can post input. The control messages are independent of
-Freefall; continuous capture and audio transport are not active yet.
+Freefall. Push-to-talk sends 24 kHz mono PCM16 in short binary frames to the
+child. The child uses OpenAI-compatible WAV transcription requests, including
+periodic snapshots for partial text; it is not a native streaming STT API.
+Release or sustained silence after speech commits the transcript. Microphone
+capture and optional spoken replies are separate from screenshot permission.
+Windows can speak completion summaries via local SAPI, or play opt-in
+provider PCM returned in binary frames. Continuous screen capture to the child
+is not active yet.
 
 The platform trait isolates window listing, observation, revalidation and the
 small input surface. Windows UI Automation is the first real accessibility

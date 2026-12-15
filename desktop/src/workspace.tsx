@@ -1,12 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowUp, ChevronDown, CircleAlert, Eye, GripHorizontal, Maximize2, Minus, Monitor, RefreshCw, ScanLine, Settings2, Square } from "lucide-react";
+import { ArrowUp, ChevronDown, CircleAlert, Eye, GripHorizontal, Maximize2, Mic, Minus, Monitor, RefreshCw, ScanLine, Settings2, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Conversation, Welcome } from "./conversation";
 import { useFloatingWindow } from "./floating";
 import { usePerception } from "./perception";
 import type { Mode } from "./protocol";
 import { SettingsDialog } from "./settings";
+import { useVoice } from "./voice";
 import { defaults, finishTurn, loadSettings, modelLabel, modes, providers, receiveUpdate, runsAutomatically, statusMessage } from "./workspace-state";
 import type { PanelUpdate, Provider, TargetWindow, Theme, Turn } from "./workspace-state";
 
@@ -32,7 +33,8 @@ export function Workspace() {
   const perception = usePerception(target, setNotice);
   const selected = windows.find(window => window.id === target);
   const locked = !!active;
-  const status = busy ? "Working" : locked ? "Review step" : perception.frame ? "Watching" : perception.enabled ? "Starting preview" : "Ready";
+  const voice = useVoice(settings, !!selected && !settingsOpen, setDraft, start, setNotice);
+  const status = voice.state === "starting" ? "Starting mic" : voice.state === "transcribing" ? "Transcribing" : voice.state ? "Listening" : busy ? "Working" : locked ? "Review step" : perception.frame ? "Watching" : perception.enabled ? "Starting preview" : "Ready";
 
   async function refresh() {
     try {
@@ -73,6 +75,10 @@ export function Workspace() {
         if (!next.proposal?.needs_approval) {
           setActive(undefined);
           if (next.proposal?.mode === "drive" || next.proposal?.mode === "background" || !next.proposal) current.current = undefined;
+        }
+        if (next.status === "done" && next.note && settings.spoken_reply !== "off" && !voice.state) {
+          void invoke("speak_reply", { settings, text: next.note, provider: settings.spoken_reply === "provider" })
+            .catch(error => setNotice(String(error)));
         }
         return;
       }
@@ -174,7 +180,7 @@ export function Workspace() {
               }} />
             <div className="composer-tools">
               <label className="picker model-picker" title={modelLabel(settings)}>
-                <select aria-label="Model provider" value={settings.provider} disabled={locked} onChange={event => {
+                <select aria-label="Model provider" value={settings.provider} disabled={locked || !!voice.state} onChange={event => {
                   const provider = event.target.value as Provider;
                   setSettings({ ...defaults, show_image: settings.show_image, provider });
                   if (provider !== "demo") setSettingsOpen(true);
@@ -184,7 +190,7 @@ export function Workspace() {
               </label>
               <label className="picker target-picker" title={selected?.title}>
                 <Monitor size={13} />
-                <select aria-label="Target window" value={target} disabled={locked} onChange={event => {
+                <select aria-label="Target window" value={target} disabled={locked || !!voice.state} onChange={event => {
                   if (current.current) void stop();
                   perception.stop();
                   setTarget(event.target.value);
@@ -200,12 +206,19 @@ export function Workspace() {
             </div>
             <div className="composer-actions">
               <div className="segments" role="group" aria-label="Mode">
-                {modes.map(([value, label]) => <button key={value} type="button" aria-pressed={mode === value} disabled={locked} onClick={() => {
+                {modes.map(([value, label]) => <button key={value} type="button" aria-pressed={mode === value} disabled={locked || !!voice.state} onClick={() => {
                   if (current.current) void stop();
                   setMode(value);
                 }}>{label}</button>)}
               </div>
               <div className="flex items-center gap-2">
+                {settings.provider === "open_ai" && <button type="button" className="icon-button tool-button"
+                  aria-label="Hold to talk" aria-pressed={!!voice.state} title="Hold to talk · Ctrl+Space on Windows" disabled={!selected}
+                  onPointerDown={event => { if (event.button === 0) { event.currentTarget.setPointerCapture(event.pointerId); voice.start(); } }}
+                  onPointerUp={voice.finish} onPointerCancel={voice.finish} onLostPointerCapture={voice.finish}
+                  onKeyDown={event => { if (event.key === " " && !event.repeat) { event.preventDefault(); voice.start(); } }}
+                  onKeyUp={event => { if (event.key === " ") { event.preventDefault(); voice.finish(); } }}
+                ><Mic size={16} /></button>}
                 {locked ? <>
                   {!!draft.trim() && <button className="button secondary redirect-button" type="submit">Redirect</button>}
                   <button className="send-button stop-button" type="button" aria-label="Stop task" title="Stop task · Esc twice" onClick={() => void stop()}><Square size={15} fill="currentColor" /></button>

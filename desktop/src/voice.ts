@@ -1,0 +1,63 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { useEffect, useRef, useState } from "react";
+import type { Settings } from "./workspace-state";
+
+type VoiceState = "starting" | "listening" | "partial" | "transcribing" | "final" | "error";
+type VoiceUpdate = { id: number; state: VoiceState; text: string };
+
+export function useVoice(settings: Settings, enabled: boolean, draft: (text: string) => void, submit: (text: string) => void, notice: (text: string) => void) {
+  const current = useRef<{ id: number; released: boolean }>(undefined);
+  const serial = useRef(0);
+  const [state, setState] = useState<VoiceState>();
+  const handlers = useRef({ start, finish, update });
+  handlers.current = { start, finish, update };
+
+  function start() {
+    if (!enabled || settings.provider !== "open_ai" || current.current) return;
+    const id = ++serial.current;
+    current.current = { id, released: false };
+    setState("starting");
+    void invoke("voice_start", { settings, id }).then(() => {
+      if (current.current?.id === id && current.current.released) return invoke("voice_finish", { id });
+    }).catch(error => update({ id, state: "error", text: String(error) }));
+  }
+
+  function finish() {
+    const capture = current.current;
+    if (!capture || capture.released) return;
+    capture.released = true;
+    setState("transcribing");
+    void invoke("voice_finish", { id: capture.id }).catch(error =>
+      update({ id: capture.id, state: "error", text: String(error) }));
+  }
+
+  function update(message: VoiceUpdate) {
+    if (current.current?.id !== message.id) return;
+    if (message.state === "error" || message.state === "final") {
+      current.current = undefined;
+      setState(undefined);
+      if (message.state === "error") notice(message.text);
+      else if (message.text) submit(message.text);
+      else notice("No speech detected.");
+      return;
+    }
+    if (current.current.released && message.state !== "transcribing") return;
+    setState(message.state);
+    if (message.state === "partial") draft(message.text);
+  }
+
+  useEffect(() => {
+    const events = [
+      listen<VoiceUpdate>("voice-update", event => handlers.current.update(event.payload)),
+      listen<boolean>("voice-hotkey", event => event.payload ? handlers.current.start() : handlers.current.finish()),
+      listen("task-stopped", () => {
+        current.current = undefined;
+        setState(undefined);
+      }),
+    ];
+    return () => { for (const event of events) void event.then(unlisten => unlisten()); };
+  }, []);
+
+  return { state, start, finish };
+}
