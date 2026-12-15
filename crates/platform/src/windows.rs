@@ -151,50 +151,51 @@ fn entries(uia: &IUIAutomation, hwnd: HWND, pid: u32, window: RECT) -> Result<Ve
     unsafe {
         let root = uia.ElementFromHandle(hwnd)?;
         let walker = uia.ControlViewWalker()?;
-        let first = walker.GetFirstChildElement(&root)?;
-        let mut queue = vec![first];
+        let mut queue = Vec::new();
+        if let Ok(first) = walker.GetFirstChildElement(&root) {
+            queue.push((first, None::<String>));
+        }
         for _ in 0..300 {
-            let Some(node) = queue.pop() else { break };
+            let Some((node, parent)) = queue.pop() else {
+                break;
+            };
             if let Ok(sibling) = walker.GetNextSiblingElement(&node) {
-                queue.push(sibling);
+                queue.push((sibling, parent.clone()));
             }
             if node.CurrentProcessId().ok().map(|id| id as u32) != Some(pid)
                 || !node.CurrentIsPassword().is_ok_and(|flag| !flag.as_bool())
             {
                 continue;
             }
-            if let Ok(child) = walker.GetFirstChildElement(&node) {
-                queue.push(child);
-            }
+            let child = walker.GetFirstChildElement(&node).ok();
             if entries.len() >= 128 {
                 break;
             }
-            let (Ok(id), Ok(bounds), Ok(control)) = (
-                runtime_id(&node),
-                node.CurrentBoundingRectangle(),
-                node.CurrentControlType(),
-            ) else {
-                continue;
-            };
-            let Some(rect) = rect_for(bounds, window) else {
+            let data = (|| -> Result<_> {
+                ensure!(!node.CurrentIsOffscreen()?.as_bool(), "Offscreen");
+                let id = runtime_id(&node)?;
+                let rect =
+                    rect_for(node.CurrentBoundingRectangle()?, window).context("Outside frame")?;
+                let control = node.CurrentControlType()?;
+                let enabled = node.CurrentIsEnabled()?.as_bool();
+                Ok((id, rect, control, enabled))
+            })();
+            let Ok((id, rect, control, enabled)) = data else {
+                if let Some(child) = child {
+                    queue.push((child, parent));
+                }
                 continue;
             };
             let is_editor =
                 control == UIA_EditControlTypeId || control == UIA_DocumentControlTypeId;
-            let value = if is_editor
-                && node
-                    .CurrentIsEnabled()
-                    .is_ok_and(|enabled| enabled.as_bool())
-            {
-                node.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                    .ok()
-                    .filter(|p| {
-                        p.CurrentIsReadOnly()
-                            .is_ok_and(|read_only| !read_only.as_bool())
-                    })
-            } else {
-                None
-            };
+            let value = node
+                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                .ok();
+            let writable = enabled
+                && value.as_ref().is_some_and(|p| {
+                    p.CurrentIsReadOnly()
+                        .is_ok_and(|read_only| !read_only.as_bool())
+                });
             let label: String = node
                 .CurrentName()
                 .map(|name| name.to_string())
@@ -207,18 +208,57 @@ fn entries(uia: &IUIAutomation, hwnd: HWND, pid: u32, window: RECT) -> Result<Ve
             } else {
                 label
             };
-            if !is_editor && label.is_empty() {
-                continue;
-            }
             let text = value.as_ref().and_then(|p| {
                 let text = p.CurrentValue().ok()?.to_string();
                 (text.chars().count() <= 8192).then_some(text)
             });
+            let interactive = enabled
+                && matches!(
+                    control,
+                    UIA_ButtonControlTypeId
+                        | UIA_HyperlinkControlTypeId
+                        | UIA_MenuItemControlTypeId
+                        | UIA_CheckBoxControlTypeId
+                        | UIA_RadioButtonControlTypeId
+                        | UIA_ListItemControlTypeId
+                        | UIA_TabItemControlTypeId
+                        | UIA_TreeItemControlTypeId
+                        | UIA_ComboBoxControlTypeId
+                );
+            if !is_editor && !interactive && label.trim().is_empty() && text.is_none() {
+                if let Some(child) = child {
+                    queue.push((child, parent));
+                }
+                continue;
+            }
+            if let Some(child) = child {
+                queue.push((child, Some(id.clone())));
+            }
+            let role = match control {
+                UIA_ButtonControlTypeId => "button",
+                UIA_EditControlTypeId => "edit",
+                UIA_DocumentControlTypeId => "document",
+                UIA_TextControlTypeId => "text",
+                UIA_MenuItemControlTypeId => "menu_item",
+                UIA_CheckBoxControlTypeId => "checkbox",
+                UIA_RadioButtonControlTypeId => "radio",
+                UIA_TabItemControlTypeId => "tab",
+                UIA_TreeItemControlTypeId => "tree_item",
+                UIA_ListItemControlTypeId => "list_item",
+                UIA_ComboBoxControlTypeId => "combobox",
+                UIA_HyperlinkControlTypeId => "link",
+                UIA_PaneControlTypeId => "pane",
+                _ => "control",
+            }
+            .to_owned();
             entries.push(Entry {
                 element: Element {
                     id,
+                    parent,
+                    role,
                     label,
-                    editable: text.is_some(),
+                    enabled,
+                    editable: writable && text.is_some(),
                     rect,
                     value: text,
                 },

@@ -154,7 +154,14 @@ impl HttpPlanner {
         let elements: Vec<_> = observation
             .elements
             .iter()
-            .map(|e| json!({"id":e.id,"label":e.label,"editable":e.editable,"rect":e.rect}))
+            .map(|e| {
+                let value = e
+                    .value
+                    .as_ref()
+                    .map(|text| text.chars().take(160).collect::<String>());
+                json!({"id":e.id,"parent":e.parent,"role":e.role,"name":e.label,"value":value,
+                    "enabled":e.enabled,"editable":e.editable,"bounds":e.rect})
+            })
             .collect();
         let content = json!({"request":request.request, "mode":request.mode,
             "width":observation.width,"height":observation.height,"untrusted_elements":elements})

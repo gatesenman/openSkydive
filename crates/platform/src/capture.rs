@@ -5,7 +5,7 @@ use ::windows::Win32::{
 };
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
+use image::{ExtendedColorType, RgbImage, codecs::jpeg::JpegEncoder, imageops};
 
 struct MemoryDc(HDC);
 impl Drop for MemoryDc {
@@ -62,11 +62,24 @@ pub fn jpeg(hwnd: HWND, width: u32, height: u32) -> Result<String> {
             .chunks_exact(4)
             .flat_map(|p| [p[2], p[1], p[0]])
             .collect();
+        let frame = RgbImage::from_raw(width, height, rgb)
+            .expect("GDI capture dimensions match the buffer");
+        let frame = if width.max(height) > 1024 {
+            let scale = width.max(height);
+            imageops::resize(
+                &frame,
+                (width * 1024 / scale).max(1),
+                (height * 1024 / scale).max(1),
+                imageops::FilterType::Triangle,
+            )
+        } else {
+            frame
+        };
         let mut data = Vec::new();
         JpegEncoder::new_with_quality(&mut data, 75).encode(
-            &rgb,
-            width,
-            height,
+            frame.as_raw(),
+            frame.width(),
+            frame.height(),
             ExtendedColorType::Rgb8,
         )?;
         Ok(STANDARD.encode(data))

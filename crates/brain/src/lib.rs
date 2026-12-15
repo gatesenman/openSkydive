@@ -126,6 +126,9 @@ fn prepare(
         .element()
         .map(|id| unique_element(observation, id))
         .transpose()?;
+    if !matches!(action, Action::Highlight { .. }) {
+        ensure!(target.is_none_or(|e| e.enabled), "Element is disabled");
+    }
     let label = target
         .map(|e| e.label.as_str())
         .filter(|s| !s.is_empty())
@@ -278,7 +281,10 @@ mod tests {
             jpeg: None,
             elements: vec![Element {
                 id: "editor".into(),
+                parent: None,
+                role: "edit".into(),
                 label: "Notes".into(),
+                enabled: true,
                 editable: true,
                 rect: Rect {
                     x: 4,
@@ -349,6 +355,39 @@ mod tests {
         assert!(
             serde_json::from_str::<Action>(r#"{"kind":"launch_app","app":"cmd","intent":""}"#)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn disabled_controls_can_be_highlighted_but_not_activated() {
+        let mut frame = observation();
+        frame.elements[0].enabled = false;
+        let target = Target::Element {
+            id: "editor".into(),
+        };
+        assert!(
+            prepare(
+                Mode::Drive,
+                &frame,
+                Action::Highlight {
+                    target,
+                    intent: "Unavailable editor".into()
+                },
+                Instant::now()
+            )
+            .is_ok()
+        );
+        assert!(
+            prepare(
+                Mode::Drive,
+                &frame,
+                Action::Invoke {
+                    element: "editor".into(),
+                    intent: String::new()
+                },
+                Instant::now()
+            )
+            .is_err()
         );
     }
 

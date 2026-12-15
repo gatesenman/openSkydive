@@ -162,7 +162,7 @@ function Panel() {
           {providers.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
         {settings.provider !== "demo" && <>
-          <p className="muted">Your request and accessibility labels for the selected window are sent to this provider.</p>
+          <p className="muted">Your request and accessibility labels and values for the selected window are sent to this provider.</p>
           <label htmlFor="endpoint">Provider base URL (optional)</label>
           <input id="endpoint" value={settings.endpoint} onChange={event => {
             setKey(""); setSettings({ ...settings, endpoint: event.target.value });

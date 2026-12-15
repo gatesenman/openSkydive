@@ -398,14 +398,26 @@
           "editable": {
             "type": "boolean"
           },
+          "enabled": {
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
           "label": {
             "type": "string"
           },
+          "parent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "rect": {
             "$ref": "#/$defs/Rect"
+          },
+          "role": {
+            "type": "string"
           },
           "value": {
             "type": [
@@ -416,7 +428,9 @@
         },
         "required": [
           "id",
+          "role",
           "label",
+          "enabled",
           "editable",
           "rect"
         ],

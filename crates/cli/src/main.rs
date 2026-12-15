@@ -38,7 +38,10 @@ async fn main() -> Result<()> {
                     jpeg: None,
                     elements: vec![Element {
                         id: "editor".into(),
+                        parent: None,
+                        role: "edit".into(),
                         label: "Demo editor".into(),
+                        enabled: true,
                         editable: true,
                         rect: Rect {
                             x: 20,

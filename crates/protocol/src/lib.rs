@@ -161,7 +161,10 @@ impl Chord {
 #[serde(deny_unknown_fields)]
 pub struct Element {
     pub id: String,
+    pub parent: Option<String>,
+    pub role: String,
     pub label: String,
+    pub enabled: bool,
     pub editable: bool,
     pub rect: Rect,
     pub value: Option<String>,
