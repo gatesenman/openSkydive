@@ -146,6 +146,7 @@ fn rect_for(r: RECT, window: RECT) -> Option<Rect> {
     })
 }
 
+#[allow(non_upper_case_globals)]
 fn entries(uia: &IUIAutomation, hwnd: HWND, pid: u32, window: RECT) -> Result<Vec<Entry>> {
     let mut entries = Vec::new();
     unsafe {
@@ -191,7 +192,8 @@ fn entries(uia: &IUIAutomation, hwnd: HWND, pid: u32, window: RECT) -> Result<Ve
             let value = node
                 .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                 .ok();
-            let writable = enabled
+            let writable = is_editor
+                && enabled
                 && value.as_ref().is_some_and(|p| {
                     p.CurrentIsReadOnly()
                         .is_ok_and(|read_only| !read_only.as_bool())
@@ -208,10 +210,24 @@ fn entries(uia: &IUIAutomation, hwnd: HWND, pid: u32, window: RECT) -> Result<Ve
             } else {
                 label
             };
-            let text = value.as_ref().and_then(|p| {
-                let text = p.CurrentValue().ok()?.to_string();
-                (text.chars().count() <= 8192).then_some(text)
-            });
+            let text = value
+                .as_ref()
+                .and_then(|p| {
+                    let text = p.CurrentValue().ok()?.to_string();
+                    (text.chars().count() <= 8192).then_some(text)
+                })
+                .or_else(|| {
+                    if is_editor || label.is_empty() {
+                        return None;
+                    }
+                    let legacy = node
+                        .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
+                            UIA_LegacyIAccessiblePatternId,
+                        )
+                        .ok()?;
+                    let text = legacy.CurrentValue().ok()?.to_string();
+                    (!text.is_empty() && text.chars().count() <= 8192).then_some(text)
+                });
             let interactive = enabled
                 && matches!(
                     control,

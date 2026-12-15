@@ -74,9 +74,10 @@ impl Planner for Demo {
                 });
             }
             let result = observation.elements.iter().any(|e| {
-                e.value.as_deref() == Some("42")
-                    || e.label == "42"
-                    || e.label.eq_ignore_ascii_case("Display is 42")
+                (e.label.eq_ignore_ascii_case("result")
+                    && e.value.as_deref().is_some_and(|v| v.trim() == "42"))
+                    || ((e.role == "text" || e.role == "document") && e.label.trim() == "42")
+                    || e.label.trim().eq_ignore_ascii_case("Display is 42")
             });
             ensure!(result, "Calculator did not display 42");
             return Ok(Action::Done {

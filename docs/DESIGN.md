@@ -36,11 +36,14 @@ actions; policy validates bounds and safety. Schemars and ts-rs export
 A task has a mode, request and selected window. Observation returns a fresh ID,
 dimensions, optional window image and semantic elements. Rectangles are in
 window-relative physical pixels; the native host converts them for the overlay.
+Observations contain a bounded, pruned UIA tree with parent IDs. If opted in,
+the selected-window screenshot is downscaled to at most 1024 pixels per side.
 References to elements are bound to the current observation. A coordinate
 fallback can guide the user, but does not authorize blind writes.
 
 Stages: start → observe → plan → policy/preview → approval (Drive) → apply →
-re-observe → verify → finish. Model providers stream a narrow JSONL action
+re-observe → verify → replan or finish. Drive stops on cancellation, an
+unverified text write, or after eight approved actions. Model providers stream a narrow JSONL action
 language; the brain parses complete bounded records and rejects unknown keys,
 actions and malformed targets. Cancellation takes precedence over an
 in-flight proposal or stale approval. Preview is not execution.
@@ -49,13 +52,16 @@ in-flight proposal or stale approval. Preview is not execution.
 
 - Share only the explicitly selected window; do not capture unrelated windows.
   Treat all observed pixels and accessibility strings as untrusted data.
-- Guide and Dry-run have no input code path. Drive starts with a single text
-  insertion into an editable non-password field. No shell, key sequences,
-  clipboard mutation, downloads, generic clicks or automated submit.
+- Guide and Dry-run have no input code path. Drive prefers UIA patterns for
+  activation, text replacement, selection, expansion and scrolling. Mouse and
+  keyboard fallbacks check the foreground window and element. Launch is limited
+  to Calculator and Notepad; there is no arbitrary command or executable.
 - For a write, show the exact text and destination and require an affirmative
   approval bound to the current proposal. The native side checks separately;
-  a provider message is not permission. Revalidate target identity and focus
-  before writing; refuse ambiguity or missing capability.
+  a provider message is not permission. Every mutating action gets separate
+  approval, including send, purchase, delete, and closing shortcuts. Revalidate
+  target identity and bounds, and check focus before injecting input. Refuse
+  ambiguity or missing capability.
 - Escape twice initiates a native stop independently of model responsiveness.
   The UI also has a Stop button. A completed write cannot be undone by Stop.
 - Store provider keys in the OS keychain. Do not put them in prompts, telemetry

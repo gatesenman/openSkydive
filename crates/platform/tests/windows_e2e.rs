@@ -1,6 +1,6 @@
 #![cfg(windows)]
 
-use skydive_brain::{Demo, plan};
+use skydive_brain::{Demo, Run, Step, plan};
 use skydive_platform::{Native, Platform};
 use skydive_protocol::{Mode, Request, Status};
 use std::{sync::atomic::AtomicBool, time::Instant};
@@ -60,5 +60,88 @@ async fn notepad_modes() {
             );
         }
         println!("{mode:?}: OK");
+    }
+}
+
+#[tokio::test]
+#[ignore = "Requires interactive Calculator and a disposable Windows Notepad window"]
+async fn calculator_and_notepad_multi_step() {
+    let notepad = std::env::var("OPENSKYDIVE_E2E_TITLE").expect("Set OPENSKYDIVE_E2E_TITLE");
+    let calculator =
+        std::env::var("OPENSKYDIVE_E2E_CALCULATOR").expect("Set OPENSKYDIVE_E2E_CALCULATOR");
+    for (title, request, count, completion) in [
+        (calculator, "compute 12+30", 6, "Calculator displays 42."),
+        (
+            notepad,
+            "type and select openSkydive multi-step",
+            2,
+            "Text entered and Select All shortcut sent.",
+        ),
+    ] {
+        let mut matches = Native
+            .windows()
+            .unwrap()
+            .into_iter()
+            .filter(|w| w.title == title);
+        let target = matches.next().expect("Expected test window");
+        assert!(matches.next().is_none(), "Ambiguous test window title");
+        let mut frame = Native.observe(&target.id, false).unwrap();
+        let mut run = Run::new(Request {
+            mode: Mode::Drive,
+            window: target.id,
+            request: request.into(),
+        });
+        let stopped = AtomicBool::new(false);
+        loop {
+            match run.next(&frame, &Demo, &stopped).await.unwrap() {
+                Step::Proposal(pending) => {
+                    let p = pending.proposal();
+                    assert!(p.needs_approval);
+                    let id = p.id.clone();
+                    let intent = p.action.intent().to_owned();
+                    let approval = pending.approve(&id, Instant::now()).unwrap();
+                    let fresh = Native
+                        .apply(&approval, &frame, &stopped)
+                        .unwrap_or_else(|err| panic!("{title}: {intent}: {err}"));
+                    assert_ne!(fresh.snapshot, frame.snapshot);
+                    let status = run.record(approval, &fresh).unwrap();
+                    assert!(
+                        matches!(status, Status::Applied | Status::Verified),
+                        "{intent}: {status:?}"
+                    );
+                    println!("{title}: {intent} {status:?}");
+                    frame = fresh;
+                }
+                Step::Finished(status, summary) => {
+                    assert_eq!(status, Status::Done);
+                    assert_eq!(run.completed(), count);
+                    assert_eq!(summary.as_deref(), Some(completion));
+                    println!("{title}: {count} steps. {completion}");
+                    break;
+                }
+            }
+        }
+        if request.starts_with("type ") {
+            assert!(
+                frame
+                    .elements
+                    .iter()
+                    .any(|e| e.editable && e.value.as_deref() == Some("openSkydive multi-step"))
+            );
+        }
+        if let Some(evidence) = std::env::var_os("OPENSKYDIVE_E2E_EVIDENCE") {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            let file = if count == 6 {
+                "round2-calculator-42.jpg"
+            } else {
+                "round2-notepad-multi-step.jpg"
+            };
+            let jpeg = Native.observe(&frame.window, true).unwrap().jpeg.unwrap();
+            let jpeg = STANDARD.decode(jpeg).unwrap();
+            assert!(jpeg.starts_with(&[0xff, 0xd8]));
+            let path = std::path::PathBuf::from(evidence).join(file);
+            std::fs::write(&path, jpeg).unwrap();
+            println!("Screenshot: {}", path.display());
+        }
     }
 }
