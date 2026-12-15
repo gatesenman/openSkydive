@@ -123,11 +123,9 @@ button, select, textarea, input { outline: none; }
 .stop-button { background: var(--error); }
 .composer-hint { color: var(--subtle); display: flex; justify-content: space-between; padding: 5px 2px 0; font-size: 9px; }
 .composer-hint kbd { font-family: inherit; border: 1px solid var(--line); border-radius: 4px; padding: 0 3px; }
-.notice, .queue-note { display: flex; gap: 5px; align-items: center; color: var(--muted); margin-bottom: 5px; font-size: 10px; overflow-wrap: anywhere; }
+.notice { display: flex; gap: 5px; align-items: center; color: var(--muted); margin-bottom: 5px; font-size: 10px; overflow-wrap: anywhere; }
 .notice > svg { flex-shrink: 0; }
-.queue-note { justify-content: space-between; }.queue-note > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.queue-note button { color: var(--accent); }
-.queue-button { min-height: 23px; }
+.redirect-button { min-height: 23px; }
 
 .bubble-wrap { height: 100%; display: grid; place-items: center; }
 .bubble { width: 58px; height: 58px; position: relative; display: grid; place-items: center; border-radius: 20px;

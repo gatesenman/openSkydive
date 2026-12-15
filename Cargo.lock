@@ -2164,6 +2164,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "tokio",
  "windows 0.62.2",
 ]
 

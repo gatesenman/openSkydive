@@ -17,12 +17,31 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Webview
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 #[derive(Default)]
-struct Session(Mutex<Option<Arc<Task>>>);
+struct Session(Mutex<Option<Arc<Task>>>, Mutex<()>);
 
 #[derive(Default)]
 struct Task {
     stopped: AtomicBool,
+    cancelled: tokio::sync::Notify,
     pending: Mutex<Option<(Pending, Observation, Flow)>>,
+}
+
+impl Task {
+    fn cancel(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        self.cancelled.notify_one();
+    }
+
+    async fn until_cancelled<T>(&self, future: impl std::future::Future<Output = T>) -> Option<T> {
+        if self.stopped.load(Ordering::SeqCst) {
+            return None;
+        }
+        tokio::select! {
+            biased;
+            _ = self.cancelled.notified() => None,
+            result = future => Some(result),
+        }
+    }
 }
 
 struct Flow {
@@ -164,7 +183,7 @@ fn dismiss(app: &AppHandle) {
 fn stop_current(app: &AppHandle) {
     let state = app.state::<Session>();
     if let Some(task) = state.0.lock().unwrap().take() {
-        task.stopped.store(true, Ordering::SeqCst);
+        task.cancel();
     }
     dismiss(app);
     app.state::<Perception>().stop(None);
@@ -239,21 +258,24 @@ async fn propose(
     settings: Settings,
 ) -> Result<PresentedUpdate, String> {
     require_main(&window)?;
-    dismiss(&app);
     let task = Arc::new(Task::default());
-    if let Some(previous) = app
-        .state::<Session>()
-        .0
-        .lock()
-        .unwrap()
-        .replace(task.clone())
     {
-        previous.stopped.store(true, Ordering::SeqCst);
+        let state = app.state::<Session>();
+        let mut current = state.0.lock().unwrap();
+        if let Some(previous) = current.replace(task.clone()) {
+            previous.cancel();
+        }
+        dismiss(&app);
     }
     let share_image = settings.share_image && !matches!(settings.provider, Provider::Demo);
     let show_image = settings.show_image;
     let target = request.window.clone();
+    let app_handle = app.clone();
+    let active = task.clone();
     let (observation, planner) = tauri::async_runtime::spawn_blocking(move || {
+        let state = app_handle.state::<Session>();
+        let _execution = state.1.lock().unwrap();
+        anyhow::ensure!(!active.stopped.load(Ordering::SeqCst), "Task was stopped");
         Ok::<_, anyhow::Error>((
             observe_for_panel(&target, show_image, share_image)?,
             settings.planner()?,
@@ -290,12 +312,12 @@ async fn advance(
         None => &Demo,
     };
     let step = flow.run.completed();
-    let pending = match flow
-        .run
-        .next(&observation, provider, &task.stopped)
+    let next = task
+        .until_cancelled(flow.run.next(&observation, provider, &task.stopped))
         .await
-        .map_err(error)?
-    {
+        .unwrap_or(Ok(Step::Finished(Status::Stopped, None)))
+        .map_err(error)?;
+    let pending = match next {
         Step::Proposal(pending) => pending,
         Step::Finished(status, note) => {
             return Ok(PresentedUpdate::new(Update {
@@ -435,6 +457,8 @@ async fn approve(
                 flow.run.deny(pending)?;
                 return Ok((flow, Status::Denied, None, None));
             }
+            let state = app_handle.state::<Session>();
+            let _execution = state.1.lock().unwrap();
             if active.stopped.load(Ordering::SeqCst) {
                 return Ok((flow, Status::Stopped, None, None));
             }
@@ -594,6 +618,29 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancelling_a_generation_drops_in_flight_planning() {
+        use std::future::poll_fn;
+        use std::task::Poll;
+
+        let task = Task::default();
+        let mut polls = 0;
+        let result = task
+            .until_cancelled(poll_fn(|_| {
+                polls += 1;
+                task.cancel();
+                Poll::<()>::Pending
+            }))
+            .await;
+        assert_eq!(result, None);
+        assert_eq!(polls, 1);
+        assert_eq!(
+            task.until_cancelled(async { panic!("Cancelled task must not plan") })
+                .await,
+            None::<()>
+        );
+    }
 
     #[test]
     fn chat_thumbnails_and_provider_screenshots_are_independent() {

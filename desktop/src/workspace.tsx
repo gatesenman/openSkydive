@@ -17,7 +17,6 @@ export function Workspace() {
   const [target, setTarget] = useState("");
   const [mode, setMode] = useState<Mode>("guide");
   const [draft, setDraft] = useState("");
-  const [queued, setQueued] = useState("");
   const [theme, setTheme] = useState<Theme>(() => localStorage.getItem("openSkydive.theme") === "light" ? "light" : "dark");
   const [settings, setSettings] = useState(loadSettings);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -52,7 +51,6 @@ export function Workspace() {
       setActive(undefined);
       setBusy(false);
       perception.stop();
-      setQueued("");
       if (run) edit(run.id, turn => finishTurn(turn, "stopped", statusMessage.stopped));
     });
     return () => { void subscription.then(unlisten => unlisten()); };
@@ -60,12 +58,6 @@ export function Workspace() {
   useEffect(() => { localStorage.setItem("openSkydive.settings", JSON.stringify(settings)); }, [settings]);
   useEffect(() => { localStorage.setItem("openSkydive.theme", theme); }, [theme]);
   useEffect(() => { if (chat.current) chat.current.scrollTop = chat.current.scrollHeight; }, [turns, busy, floating.collapsed]);
-  useEffect(() => {
-    if (!active && queued) {
-      setQueued("");
-      start(queued, false);
-    }
-  }, [active, queued]);
 
   function edit(id: string, update: (turn: Turn) => Turn) {
     setTurns(existing => existing.map(turn => turn.id === id ? update(turn) : turn));
@@ -74,7 +66,6 @@ export function Workspace() {
     edit(id, turn => receiveUpdate(turn, update));
     if (!update.proposal?.needs_approval) {
       setActive(undefined);
-      if (update.warning || ["denied", "stopped", "unverified", "step_limit"].includes(update.status)) setQueued("");
       if (update.proposal?.mode === "drive" || !update.proposal) current.current = undefined;
     }
   }
@@ -86,21 +77,26 @@ export function Workspace() {
       if (revision.current === run.revision) {
         edit(run.id, turn => finishTurn(turn, "error", String(error)));
         current.current = undefined;
-        setQueued("");
         try { await invoke("stop"); } catch { /* the task may already be gone */ }
         if (revision.current === run.revision) setActive(undefined);
       }
     } finally { if (revision.current === run.revision) setBusy(false); }
   }
 
-  function start(request: string, clearDraft = true) {
+  function start(request: string) {
     if (!selected || !request.trim()) return;
+    const previous = active;
     const id = String(++revision.current);
     const run = { id, revision: revision.current };
     current.current = run;
-    if (clearDraft) setDraft("");
+    setDraft("");
     setNotice("");
-    setTurns(previous => [...previous, { id, request, target: selected.title, mode, steps: [] }]);
+    setTurns(turns => [
+      ...turns.map(turn => turn.id === previous
+        ? finishTurn(turn, "stopped", "Redirected. Completed actions were not undone.")
+        : turn),
+      { id, request, target: selected.title, mode, steps: [] },
+    ]);
     setActive(id);
     void perform(run, async () => {
       const update = await invoke<PanelUpdate>("propose", { request: { window: target, request, mode }, settings });
@@ -110,8 +106,7 @@ export function Workspace() {
 
   function send() {
     if (!draft.trim() || !selected) return;
-    if (locked) { setQueued(draft.trim()); setDraft(""); }
-    else start(draft.trim());
+    start(draft.trim());
   }
 
   function decide(id: string, accept: boolean) {
@@ -123,7 +118,6 @@ export function Workspace() {
         if (revision.current !== run.revision) return;
         edit(run.id, turn => finishTurn(turn, "denied", statusMessage.denied));
         current.current = undefined;
-        setQueued("");
         setActive(undefined);
       } else {
         const update = await invoke<PanelUpdate>("approve", { id });
@@ -156,9 +150,8 @@ export function Workspace() {
         </main>
         <footer className="composer-wrap">
           {notice && <p className="notice" role="status"><CircleAlert size={13} /> {notice}</p>}
-          {queued && <div className="queue-note"><span>Next · {queued}</span><button type="button" onClick={() => { setDraft(queued); setQueued(""); }}>Edit</button></div>}
           <form className="composer" onSubmit={event => { event.preventDefault(); send(); }}>
-            <textarea ref={textarea} aria-label="Message" rows={2} placeholder={locked ? "Queue a follow-up…" : "Ask me to do something…"} maxLength={2000} value={draft}
+            <textarea ref={textarea} aria-label="Message" rows={2} placeholder={locked ? "Change direction…" : "Ask me to do something…"} maxLength={2000} value={draft}
               onChange={event => setDraft(event.target.value)} onKeyDown={event => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); }
               }} />
@@ -197,7 +190,7 @@ export function Workspace() {
               </div>
               <div className="flex items-center gap-2">
                 {locked ? <>
-                  {!!draft.trim() && <button className="button secondary queue-button" type="submit">Queue</button>}
+                  {!!draft.trim() && <button className="button secondary redirect-button" type="submit">Redirect</button>}
                   <button className="send-button stop-button" type="button" aria-label="Stop task" title="Stop task · Esc twice" onClick={() => void stop()}><Square size={15} fill="currentColor" /></button>
                 </> : <button className="send-button" type="submit" aria-label="Send message" disabled={!target || !draft.trim()}><ArrowUp size={19} strokeWidth={2.4} /></button>}
               </div>
