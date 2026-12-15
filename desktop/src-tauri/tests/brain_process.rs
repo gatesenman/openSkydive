@@ -9,7 +9,10 @@ async fn both_live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
     use serde_json::{Value, json};
     use skydive_brain::{Run, Step};
     use std::{
-        sync::atomic::AtomicBool,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
         time::{Duration, Instant},
     };
     use tokio::{
@@ -53,9 +56,11 @@ async fn both_live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
                 let setup = read(&mut socket).await;
                 if openai {
                     assert_eq!(setup["type"], "session.update");
+                    assert_eq!(setup["session"]["audio"]["input"]["turn_detection"]["type"], "server_vad");
                     send(&mut socket, json!({"type":"session.updated"})).await;
                 } else {
                     assert_eq!(setup["setup"]["model"], "models/mock");
+                    assert_eq!(setup["setup"]["realtimeInputConfig"]["automaticActivityDetection"]["disabled"], false);
                     send(&mut socket, json!({"setupComplete":{}})).await;
                 }
                 let initial = read(&mut socket).await;
@@ -68,6 +73,16 @@ async fn both_live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
                 ready.send(()).unwrap();
                 let changed = read(&mut socket).await;
                 assert!(changed.to_string().contains("/9gA/9k="));
+                let mic = read(&mut socket).await;
+                if openai {
+                    assert_eq!(mic["type"], "input_audio_buffer.append");
+                    assert_eq!(mic["audio"], "AQIDBA==");
+                    send(&mut socket, json!({"type":"response.output_audio.delta","delta":"BQYHCA=="})).await;
+                } else {
+                    assert_eq!(mic["realtimeInput"]["audio"]["mimeType"], "audio/pcm;rate=24000");
+                    assert_eq!(mic["realtimeInput"]["audio"]["data"], "AQIDBA==");
+                    send(&mut socket, json!({"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"BQYHCA=="}}]}}})).await;
+                }
                 send(
                     &mut socket,
                     call(
@@ -99,6 +114,13 @@ async fn both_live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
                     call(openai, "step-2", "DONE {\"intent\":\"Mock complete\"}\n"),
                 )
                 .await;
+                let idle = read(&mut socket).await;
+                assert!(idle.to_string().contains("CQo="));
+                send(&mut socket, if openai {
+                    json!({"type":"input_audio_buffer.speech_started"})
+                } else {
+                    json!({"serverContent":{"interrupted":true}})
+                }).await;
             });
 
             let client = BrainClient::spawn_from(
@@ -116,13 +138,18 @@ async fn both_live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
             let (request, mut observation) = fixture();
             observation.elements[0].label = "Send message".into();
             let mut run = Run::new(request);
-            let stopped = AtomicBool::new(false);
+            use openskydive_desktop::brain_link::LiveEvent;
+            let stopped = Arc::new(AtomicBool::new(false));
+            client.set_live_stop(stopped.clone()).unwrap();
+            let mut events = client.live_events().unwrap();
             client.offer_live_screen("/9j/2Q==".into()).await.unwrap();
             client.offer_live_screen("/9j/2Q==".into()).await.unwrap();
             let (step, ()) = tokio::join!(run.next(&observation, &client, &stopped), async {
                 planning.await.unwrap();
                 client.offer_live_screen("/9gA/9k=".into()).await.unwrap();
+                client.audio(&[1, 2, 3, 4]).await.unwrap();
             });
+            assert!(matches!(events.recv().await.unwrap(), LiveEvent::Audio(pcm) if pcm == [5, 6, 7, 8]));
             let Step::Proposal(pending) = step.unwrap() else {
                 panic!("expected proposal");
             };
@@ -136,6 +163,9 @@ async fn both_live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
                 run.next(&observation, &client, &stopped).await.unwrap(),
                 Step::Finished(Status::Done, _)
             ));
+            client.audio(&[9, 10]).await.unwrap();
+            assert!(matches!(events.recv().await.unwrap(), LiveEvent::Interrupted));
+            assert!(stopped.load(Ordering::SeqCst));
             server.await.unwrap();
         })
         .await

@@ -4,7 +4,10 @@ mod perception;
 mod voice;
 
 use anyhow::{Context, Result};
-use openskydive_desktop::{Provider, Settings, brain_link::BrainClient};
+use openskydive_desktop::{
+    Provider, Settings,
+    brain_link::{BrainClient, LiveEvent},
+};
 use perception::Perception;
 use serde::Serialize;
 use skydive_brain::{Pending, Run, Step};
@@ -16,17 +19,18 @@ use std::sync::{
 };
 use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot, watch};
 
 #[derive(Default)]
 struct Session(Mutex<Option<Arc<Task>>>, Mutex<()>);
 
 #[derive(Default)]
 struct Task {
-    stopped: AtomicBool,
+    stopped: Arc<AtomicBool>,
     cancelled: tokio::sync::Notify,
     pending: Mutex<Option<PendingStep>>,
     companion: Mutex<Option<(String, oneshot::Sender<()>)>>,
+    live_mute: Mutex<Option<watch::Sender<bool>>>,
 }
 
 struct PendingStep {
@@ -59,8 +63,17 @@ struct Flow {
     run: Run,
     planner: Arc<BrainClient>,
     live: bool,
+    _audio: Option<LiveAudio>,
     share_image: bool,
     show_image: bool,
+}
+
+struct LiveAudio(tauri::async_runtime::JoinHandle<()>);
+
+impl Drop for LiveAudio {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 #[derive(Serialize)]
@@ -231,9 +244,17 @@ async fn propose(
     app: AppHandle,
     request: Request,
     settings: Settings,
+    live_mic: Option<bool>,
+    listen_first: Option<bool>,
 ) -> Result<PresentedUpdate, String> {
     require_main(&window)?;
     let task = Arc::new(Task::default());
+    let live = settings.provider.is_live();
+    let muted = live.then(|| {
+        let (tx, rx) = watch::channel(!live_mic.unwrap_or(false));
+        *task.live_mute.lock().unwrap() = Some(tx);
+        rx
+    });
     {
         let state = app.state::<Session>();
         let mut current = state.0.lock().unwrap();
@@ -243,7 +264,6 @@ async fn propose(
         dismiss(&app);
     }
     let share_image = settings.share_image && !matches!(settings.provider, Provider::Demo);
-    let live = settings.provider.is_live();
     let show_image = settings.show_image;
     let target = request.window.clone();
     let app_handle = app.clone();
@@ -258,11 +278,17 @@ async fn propose(
     .map_err(error)?
     .map_err(error)?;
     let planner = task
-        .until_cancelled(BrainClient::spawn(settings))
+        .until_cancelled(BrainClient::spawn_live(
+            settings,
+            live && live_mic == Some(true) && listen_first == Some(true),
+        ))
         .await
         .ok_or("Task was stopped")?
         .map_err(error)?;
     let planner = Arc::new(planner);
+    let audio = muted
+        .map(|muted| start_live_audio(&app, &task, &planner, muted))
+        .transpose()?;
     if live && share_image {
         if let Some(image) = observation.jpeg.as_ref() {
             planner
@@ -279,6 +305,7 @@ async fn propose(
             run: Run::new(request),
             planner,
             live,
+            _audio: audio,
             share_image,
             show_image,
         },
@@ -286,6 +313,62 @@ async fn propose(
         Status::Preview,
     )
     .await
+}
+
+#[tauri::command]
+fn live_mute(window: WebviewWindow, app: AppHandle, muted: bool) -> Result<(), String> {
+    require_main(&window)?;
+    if let Some(task) = app.state::<Session>().0.lock().unwrap().as_ref() {
+        if let Some(toggle) = task.live_mute.lock().unwrap().as_ref() {
+            toggle.send_replace(muted);
+        }
+    }
+    Ok(())
+}
+
+fn start_live_audio(
+    app: &AppHandle,
+    task: &Arc<Task>,
+    planner: &Arc<BrainClient>,
+    muted: watch::Receiver<bool>,
+) -> Result<LiveAudio, String> {
+    let mut events = planner.live_events().map_err(error)?;
+    planner.set_live_stop(task.stopped.clone()).map_err(error)?;
+    let planner = planner.clone();
+    let task = Arc::downgrade(task);
+    let app = app.clone();
+    Ok(LiveAudio(tauri::async_runtime::spawn(async move {
+        let (pcm, output) = mpsc::channel(8);
+        let report = app.clone();
+        let audio = voice::live_audio(&planner, muted, output, move |message| {
+            let _ = report.emit_to("main", "live-audio-error", message);
+        });
+        tokio::pin!(audio);
+        loop {
+            tokio::select! {
+                biased;
+                event = events.recv() => match event {
+                    Ok(LiveEvent::Audio(chunk)) => { let _ = pcm.try_send(chunk); }
+                    Ok(LiveEvent::Interrupted) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if let Some(task) = task.upgrade() {
+                            task.cancel();
+                            let handle = app.clone();
+                            let _ = app.run_on_main_thread(move || {
+                                let current = handle.state::<Session>().0.lock().unwrap().as_ref().is_some_and(|current| Arc::ptr_eq(current, &task));
+                                if current { stop_current(&handle); }
+                            });
+                        }
+                        break;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                },
+                result = &mut audio => {
+                    if let Err(err) = result { let _ = app.emit_to("main", "live-audio-error", err.to_string()); }
+                    break;
+                }
+            }
+        }
+    })))
 }
 
 fn start_live_screen(task: &Arc<Task>, planner: &Arc<BrainClient>, target: String) {
@@ -762,6 +845,7 @@ fn main() {
             propose,
             approve,
             execute_automatic,
+            live_mute,
             companion_arrived,
             voice::voice_start,
             voice::voice_finish,

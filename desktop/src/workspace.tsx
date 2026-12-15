@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowUp, ChevronDown, CircleAlert, Eye, GripHorizontal, Maximize2, Mic, Minus, Monitor, RefreshCw, ScanLine, Settings2, Square } from "lucide-react";
+import { ArrowUp, ChevronDown, CircleAlert, Eye, GripHorizontal, Maximize2, Mic, MicOff, Minus, Monitor, RefreshCw, ScanLine, Settings2, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Conversation, Welcome } from "./conversation";
 import { useFloatingWindow } from "./floating";
@@ -24,6 +24,7 @@ export function Workspace() {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [active, setActive] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [liveMic, setLiveMic] = useState(false);
   const [notice, setNotice] = useState("");
   const textarea = useRef<HTMLTextAreaElement>(null);
   const chat = useRef<HTMLDivElement>(null);
@@ -34,7 +35,7 @@ export function Workspace() {
   const selected = windows.find(window => window.id === target);
   const locked = !!active;
   const voice = useVoice(settings, !!selected && !settingsOpen, setDraft, start, setNotice);
-  const status = voice.state === "starting" ? "Starting mic" : voice.state === "transcribing" ? "Transcribing" : voice.state ? "Listening" : busy ? "Working" : locked ? "Review step" : perception.frame ? "Watching" : perception.enabled ? "Starting preview" : "Ready";
+  const status = voice.state === "starting" ? "Starting mic" : voice.state === "transcribing" ? "Transcribing" : voice.state ? "Listening" : locked && liveMic && isLive(settings.provider) ? "Live mic on" : busy ? "Working" : locked ? "Review step" : perception.frame ? "Watching" : perception.enabled ? "Starting preview" : "Ready";
 
   async function refresh() {
     try {
@@ -56,7 +57,8 @@ export function Workspace() {
       perception.stop();
       if (run) edit(run.id, turn => finishTurn(turn, "stopped", statusMessage.stopped));
     });
-    return () => { void subscription.then(unlisten => unlisten()); };
+    const liveErrors = listen<string>("live-audio-error", event => setNotice(event.payload));
+    return () => { void subscription.then(unlisten => unlisten()); void liveErrors.then(unlisten => unlisten()); };
   }, []);
   useEffect(() => { localStorage.setItem("openSkydive.settings", JSON.stringify(settings)); }, [settings]);
   useEffect(() => { localStorage.setItem("openSkydive.theme", theme); }, [theme]);
@@ -98,7 +100,7 @@ export function Workspace() {
     } finally { if (revision.current === run.revision) setBusy(false); }
   }
 
-  function start(request: string) {
+  function start(request: string, listenFirst = false) {
     if (!selected || !request.trim()) return;
     const previous = active;
     const id = String(++revision.current);
@@ -114,14 +116,15 @@ export function Workspace() {
     ]);
     setActive(id);
     void perform(run, async () => {
-      const update = await invoke<PanelUpdate>("propose", { request: { window: target, request, mode }, settings });
+      const update = await invoke<PanelUpdate>("propose", { request: { window: target, request, mode }, settings, liveMic, listenFirst });
       await apply(run, update);
     });
   }
 
   function send() {
-    if (!draft.trim() || !selected) return;
-    start(draft.trim());
+    if (!selected) return;
+    if (draft.trim()) start(draft.trim());
+    else if (isLive(settings.provider) && liveMic && !locked) start("Listen for my spoken instruction.", true);
   }
 
   function decide(id: string, accept: boolean) {
@@ -151,7 +154,13 @@ export function Workspace() {
     onPointerUp={voice.finish} onPointerCancel={voice.finish} onLostPointerCapture={voice.finish}
     onKeyDown={event => { if (event.key === " " && !event.repeat) { event.preventDefault(); voice.start(); } }}
     onKeyUp={event => { if (event.key === " ") { event.preventDefault(); voice.finish(); } }}
-  ><Mic size={16} /></button> : null;
+  ><Mic size={16} /></button> : isLive(settings.provider) ? <button type="button" className="icon-button tool-button"
+    aria-label="Live microphone" aria-pressed={liveMic} title={liveMic ? "Mute Live mic" : "Enable mic during Live tasks"}
+    onClick={() => {
+      setLiveMic(!liveMic);
+      void invoke("live_mute", { muted: liveMic }).catch(error => setNotice(String(error)));
+    }}
+  >{liveMic ? <Mic size={16} /> : <MicOff size={16} />}</button> : null;
 
   return (
     <div className={floating.collapsed ? "mini-wrap" : "shell"} data-theme={theme}>
@@ -225,7 +234,7 @@ export function Workspace() {
                 {locked ? <>
                   {!!draft.trim() && <button className="button secondary redirect-button" type="submit">Redirect</button>}
                   <button className="send-button stop-button" type="button" aria-label="Stop task" title="Stop task · Esc twice" onClick={() => void stop()}><Square size={15} fill="currentColor" /></button>
-                </> : <button className="send-button" type="submit" aria-label="Send message" disabled={!target || !draft.trim()}><ArrowUp size={19} strokeWidth={2.4} /></button>}
+                </> : <button className="send-button" type="submit" aria-label={draft.trim() ? "Send message" : "Start Live listening"} disabled={!target || (!draft.trim() && !(isLive(settings.provider) && liveMic))}><ArrowUp size={19} strokeWidth={2.4} /></button>}
               </div>
             </div>
           </form>

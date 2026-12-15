@@ -6,6 +6,7 @@ use cpal::{
 use openskydive_desktop::{Settings, brain_link::BrainClient};
 use skydive_protocol::media::AUDIO_RATE;
 use std::{
+    collections::VecDeque,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -18,6 +19,132 @@ use tokio::sync::{mpsc, oneshot, watch};
 const CHUNK_SAMPLES: usize = AUDIO_RATE as usize / 50;
 const CHUNK_BYTES: usize = CHUNK_SAMPLES * 2;
 const MAX_CHUNKS: usize = 30 * 50;
+
+pub(crate) async fn live_audio(
+    client: &BrainClient,
+    mut muted: watch::Receiver<bool>,
+    output: mpsc::Receiver<Vec<u8>>,
+    error: impl Fn(String) + Send + Sync + 'static,
+) -> Result<()> {
+    struct SilenceOnDrop(Arc<AtomicBool>);
+    impl Drop for SilenceOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let stopped = SilenceOnDrop(Arc::new(AtomicBool::new(false)));
+    let playing = stopped.0.clone();
+    let error = Arc::new(error);
+    let (close, closed) = oneshot::channel::<()>();
+    let (capture, mut input) = mpsc::channel(8);
+    let (listen, signal) = watch::channel(Signal::Finish);
+    let failed = Arc::new(AtomicBool::new(false));
+    let stream_failed = failed.clone();
+    let playback_error = error.clone();
+    let playback = tauri::async_runtime::spawn_blocking(move || {
+        if let Err(err) = play_live_output(output, playing) {
+            playback_error(err.to_string());
+        }
+    });
+    let capture_error = error.clone();
+    let recording = tauri::async_runtime::spawn_blocking(move || {
+        let mut signal = signal;
+        if tauri::async_runtime::block_on(signal.wait_for(|s| *s == Signal::Listen)).is_err() {
+            return;
+        }
+        match microphone(capture, stream_failed, signal) {
+            Ok(stream) => {
+                let _ = closed.blocking_recv();
+                drop(stream);
+            }
+            Err(err) => capture_error(err.to_string()),
+        }
+    });
+    let result = async {
+        loop {
+            let on = !*muted.borrow_and_update();
+            listen.send_replace(if on { Signal::Listen } else { Signal::Finish });
+            if !on {
+                while input.try_recv().is_ok() {}
+            }
+            tokio::select! {
+                biased;
+                update = muted.changed() => { update.context("Live microphone control ended")?; }
+                frame = input.recv() => {
+                    let frame = frame.context("Live microphone ended")?;
+                    ensure!(!failed.load(Ordering::Relaxed), "Live microphone overran or stopped");
+                    if !*muted.borrow() { client.audio(&frame).await?; }
+                }
+            }
+        }
+    }
+    .await;
+    drop(close);
+    drop(listen);
+    let _ = recording.await;
+    drop(playback);
+    result
+}
+
+const LIVE_AUDIO_SAMPLES: usize = AUDIO_RATE as usize / 2;
+
+fn play_live_output(mut input: mpsc::Receiver<Vec<u8>>, stopped: Arc<AtomicBool>) -> Result<()> {
+    let device = cpal::default_host()
+        .default_output_device()
+        .context("No audio output device")?;
+    let supported = device.default_output_config()?;
+    let config = supported.config();
+    let queue = Arc::new(Mutex::new(VecDeque::with_capacity(LIVE_AUDIO_SAMPLES)));
+    fn output<T: SizedSample + FromSample<f32>>(
+        device: &cpal::Device,
+        config: &cpal::StreamConfig,
+        queue: Arc<Mutex<VecDeque<i16>>>,
+        stopped: Arc<AtomicBool>,
+    ) -> Result<cpal::Stream> {
+        let rate = u64::from(config.sample_rate.0);
+        let channels = usize::from(config.channels);
+        let mut phase = rate;
+        let mut sample = 0.0;
+        Ok(device.build_output_stream(
+            config,
+            move |buffer: &mut [T], _| {
+                if stopped.load(Ordering::SeqCst) {
+                    buffer.fill(T::from_sample_(0.0));
+                    return;
+                }
+                let mut queue = queue.lock().unwrap();
+                for frame in buffer.chunks_mut(channels) {
+                    while phase >= rate {
+                        sample = f32::from(queue.pop_front().unwrap_or(0)) / 32768.0;
+                        phase -= rate;
+                    }
+                    frame.fill(T::from_sample_(sample));
+                    phase += u64::from(AUDIO_RATE);
+                }
+            },
+            |_| {},
+            None,
+        )?)
+    }
+    let stream = match supported.sample_format() {
+        SampleFormat::F32 => output::<f32>(&device, &config, queue.clone(), stopped),
+        SampleFormat::I16 => output::<i16>(&device, &config, queue.clone(), stopped),
+        SampleFormat::U16 => output::<u16>(&device, &config, queue.clone(), stopped),
+        _ => bail!("Unsupported audio output format"),
+    }?;
+    stream.play()?;
+    while let Some(bytes) = input.blocking_recv() {
+        let mut queue = queue.lock().unwrap();
+        let samples = bytes
+            .chunks_exact(2)
+            .map(|sample| i16::from_le_bytes([sample[0], sample[1]]));
+        let skip = (queue.len() + samples.len()).saturating_sub(LIVE_AUDIO_SAMPLES);
+        let remove = skip.min(queue.len());
+        queue.drain(..remove);
+        queue.extend(samples.skip(skip - remove));
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Signal {

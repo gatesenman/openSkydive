@@ -1,5 +1,5 @@
 use crate::Settings;
-use crate::live::Live;
+use crate::live::{Live, Media};
 use crate::speech::{MAX_CAPTURE_BYTES, MAX_VOICE_BYTES, Speech};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
@@ -16,13 +16,17 @@ use std::{
     net::Ipv4Addr,
     path::Path,
     process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
     process::{Child, ChildStdin, Command},
-    sync::{Mutex, watch},
+    sync::{Mutex, broadcast, mpsc, oneshot, watch},
     time::timeout,
 };
 use tokio_tungstenite::{
@@ -43,6 +47,7 @@ struct Bootstrap {
     settings: Settings,
     client_nonce: Uuid,
     brain_nonce: Uuid,
+    listen_first: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -84,6 +89,7 @@ enum BrainEvent {
         text: String,
     },
     Spoken,
+    Interrupted,
     Error {
         message: String,
     },
@@ -96,10 +102,35 @@ struct WireReceipt {
 }
 
 pub struct BrainClient {
-    wire: Mutex<ClientWire>,
+    wire: Option<Mutex<ClientWire>>,
+    live: Option<LiveClient>,
     screen: watch::Sender<Option<String>>,
     _stdin: ChildStdin,
     _child: Child,
+}
+
+#[derive(Clone)]
+pub enum LiveEvent {
+    Audio(Vec<u8>),
+    Interrupted,
+}
+
+struct LiveClient {
+    commands: mpsc::Sender<LiveCommand>,
+    events: broadcast::Sender<LiveEvent>,
+    stop: watch::Sender<Option<Arc<AtomicBool>>>,
+    driver: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for LiveClient {
+    fn drop(&mut self) {
+        self.driver.abort();
+    }
+}
+
+enum LiveCommand {
+    Observe(ClientEvent, oneshot::Sender<Result<BrainEvent>>),
+    Audio(Vec<u8>),
 }
 
 struct ClientWire {
@@ -111,21 +142,29 @@ struct ClientWire {
 
 impl BrainClient {
     pub async fn spawn(settings: Settings) -> Result<Self> {
+        Self::spawn_live(settings, false).await
+    }
+
+    pub async fn spawn_live(settings: Settings, listen_first: bool) -> Result<Self> {
         let exe = std::env::current_exe()?.with_file_name(if cfg!(windows) {
             "openskydive-brain.exe"
         } else {
             "openskydive-brain"
         });
-        Self::spawn_from(&exe, settings).await
+        Self::spawn_config(&exe, settings, listen_first).await
     }
 
     pub async fn spawn_from(exe: &Path, settings: Settings) -> Result<Self> {
-        timeout(STARTUP, Self::start(exe, settings))
+        Self::spawn_config(exe, settings, false).await
+    }
+
+    async fn spawn_config(exe: &Path, settings: Settings, listen_first: bool) -> Result<Self> {
+        timeout(STARTUP, Self::start(exe, settings, listen_first))
             .await
             .context("The planning process did not start in time")?
     }
 
-    async fn start(exe: &Path, settings: Settings) -> Result<Self> {
+    async fn start(exe: &Path, settings: Settings, listen_first: bool) -> Result<Self> {
         let mut command = Command::new(exe);
         command
             .stdin(Stdio::piped())
@@ -144,6 +183,7 @@ impl BrainClient {
             settings,
             client_nonce: Uuid::new_v4(),
             brain_nonce: Uuid::new_v4(),
+            listen_first,
         };
         stdin.write_all(&serde_json::to_vec(&bootstrap)?).await?;
         stdin.write_all(b"\n").await?;
@@ -169,41 +209,71 @@ impl BrainClient {
             version == VERSION && nonce == bootstrap.brain_nonce,
             "Brain handshake mismatch"
         );
+        let client_wire = ClientWire {
+            socket: wire,
+            clock: Instant::now(),
+            last_screen: None,
+            audio_sequence: 0,
+        };
+        let (screen, camera) = watch::channel(None);
+        let (wire, live) = if bootstrap.settings.provider.is_live() {
+            let (commands, input) = mpsc::channel(16);
+            let (events, _) = broadcast::channel(16);
+            let (stop, stopped) = watch::channel(None);
+            let driver = tokio::spawn(drive_live(
+                client_wire,
+                camera,
+                input,
+                events.clone(),
+                stopped,
+            ));
+            (
+                None,
+                Some(LiveClient {
+                    commands,
+                    events,
+                    stop,
+                    driver,
+                }),
+            )
+        } else {
+            (Some(Mutex::new(client_wire)), None)
+        };
         Ok(Self {
-            wire: Mutex::new(ClientWire {
-                socket: wire,
-                clock: Instant::now(),
-                last_screen: None,
-                audio_sequence: 0,
-            }),
-            screen: watch::channel(None).0,
+            wire,
+            live,
+            screen,
             _stdin: stdin,
             _child: child,
         })
     }
 
     pub async fn offer_live_screen(&self, jpeg: String) -> Result<()> {
-        self.screen.send_replace(Some(jpeg));
-        if let Ok(mut wire) = self.wire.try_lock() {
-            self.flush_live_screen(&mut wire).await?;
-        }
+        ensure!(self.live.is_some(), "No Live session");
+        self.screen.send(Some(jpeg)).context("Live session ended")?;
         Ok(())
     }
 
-    async fn flush_live_screen(&self, wire: &mut ClientWire) -> Result<()> {
-        let mut frame = None;
-        self.screen.send_if_modified(|current| {
-            frame = current.take();
-            frame.is_some()
-        });
-        if let Some(frame) = frame {
-            wire.send_screen(frame).await?;
-        }
-        Ok(())
+    pub fn live_events(&self) -> Result<broadcast::Receiver<LiveEvent>> {
+        Ok(self
+            .live
+            .as_ref()
+            .context("No Live session")?
+            .events
+            .subscribe())
+    }
+
+    pub fn set_live_stop(&self, flag: Arc<AtomicBool>) -> Result<()> {
+        self.live
+            .as_ref()
+            .context("No Live session")?
+            .stop
+            .send(Some(flag))
+            .context("Live session ended")
     }
 
     pub async fn start_voice(&self) -> Result<()> {
-        let mut wire = self.wire.lock().await;
+        let mut wire = self.standard()?.lock().await;
         send(&mut wire.socket, &ClientEvent::VoiceStart).await?;
         match receive(&mut wire.socket).await? {
             BrainEvent::VoiceReady => {
@@ -216,25 +286,24 @@ impl BrainClient {
     }
 
     pub async fn audio(&self, payload: &[u8]) -> Result<()> {
-        let mut wire = self.wire.lock().await;
-        let sequence = wire
-            .audio_sequence
-            .checked_add(1)
-            .context("Audio sequence overflow")?;
-        let frame = Frame {
-            kind: Kind::AudioIn,
-            timestamp: wire.clock.elapsed().as_secs_f64(),
-            sequence,
-            payload,
+        if let Some(live) = &self.live {
+            live.commands
+                .send(LiveCommand::Audio(payload.to_vec()))
+                .await
+                .context("Live session ended")
+        } else {
+            self.standard()?.lock().await.send_audio(payload).await
         }
-        .encode()?;
-        wire.socket.send(Message::Binary(frame.into())).await?;
-        wire.audio_sequence = sequence;
-        Ok(())
+    }
+
+    fn standard(&self) -> Result<&Mutex<ClientWire>> {
+        self.wire
+            .as_ref()
+            .context("This command requires a standard session")
     }
 
     pub async fn transcript(&self, final_segment: bool) -> Result<String> {
-        let mut wire = self.wire.lock().await;
+        let mut wire = self.standard()?.lock().await;
         send(
             &mut wire.socket,
             &ClientEvent::VoiceTranscript { final_segment },
@@ -248,7 +317,7 @@ impl BrainClient {
     }
 
     pub async fn speak(&self, text: String) -> Result<Vec<u8>> {
-        let mut wire = self.wire.lock().await;
+        let mut wire = self.standard()?.lock().await;
         send(&mut wire.socket, &ClientEvent::Speak { text }).await?;
         let mut pcm = Vec::new();
         let mut previous = None;
@@ -296,35 +365,29 @@ impl Planner for BrainClient {
         observation: &Observation,
         history: &[Receipt],
     ) -> Result<Candidate> {
-        let mut wire = self.wire.lock().await;
-        let mut camera = self.screen.subscribe();
-        self.flush_live_screen(&mut wire).await?;
-        let mut observation = observation.clone();
-        let screen_sequence = match observation.jpeg.take() {
-            Some(jpeg) => Some(wire.send_screen(jpeg).await?),
-            None => None,
+        let mut event = ClientEvent::Observe {
+            request: request.clone(),
+            observation: observation.clone(),
+            screen_sequence: None,
+            receipts: history
+                .iter()
+                .map(|r| WireReceipt {
+                    intent: r.intent.clone(),
+                    status: r.status,
+                })
+                .collect(),
         };
-        send(
-            &mut wire.socket,
-            &ClientEvent::Observe {
-                request: request.clone(),
-                observation,
-                screen_sequence,
-                receipts: history
-                    .iter()
-                    .map(|r| WireReceipt {
-                        intent: r.intent.clone(),
-                        status: r.status,
-                    })
-                    .collect(),
-            },
-        )
-        .await?;
-        let reply = loop {
-            tokio::select! {
-                reply = receive(&mut wire.socket) => break reply?,
-                _ = camera.changed() => self.flush_live_screen(&mut wire).await?,
-            }
+        let reply = if let Some(live) = &self.live {
+            let (response, rx) = oneshot::channel();
+            live.commands
+                .send(LiveCommand::Observe(event, response))
+                .await
+                .context("Live session ended")?;
+            rx.await.context("Live session ended")??
+        } else {
+            let mut wire = self.standard()?.lock().await;
+            wire.observe(&mut event).await?;
+            receive(&mut wire.socket).await?
         };
         match reply {
             BrainEvent::Command { line, decision } => Ok(Candidate {
@@ -337,7 +400,98 @@ impl Planner for BrainClient {
     }
 }
 
+async fn drive_live(
+    mut wire: ClientWire,
+    mut camera: watch::Receiver<Option<String>>,
+    mut input: mpsc::Receiver<LiveCommand>,
+    events: broadcast::Sender<LiveEvent>,
+    stopped: watch::Receiver<Option<Arc<AtomicBool>>>,
+) {
+    let mut response: Option<oneshot::Sender<Result<BrainEvent>>> = None;
+    let mut startup_error = None;
+    let mut previous_voice = None;
+    let result = async {
+        loop {
+            tokio::select! {
+                biased;
+                incoming = receive_message(&mut wire.socket) => match incoming?.context("Live session closed")? {
+                    Message::Binary(data) => {
+                        let frame = Frame::decode(&data)?;
+                        ensure!(frame.kind == Kind::VoiceOut, "Unexpected Live media");
+                        previous_voice = Some(media_order(frame, previous_voice)?);
+                        let _ = events.send(LiveEvent::Audio(frame.payload.to_vec()));
+                    }
+                    Message::Text(data) => match serde_json::from_str::<BrainEvent>(data.as_str())? {
+                        BrainEvent::Interrupted => {
+                            if let Some(flag) = stopped.borrow().as_ref() { flag.store(true, Ordering::SeqCst); }
+                            let _ = events.send(LiveEvent::Interrupted);
+                            bail!("Live interrupted by speech");
+                        }
+                        event => if let Some(response) = response.take() {
+                            let _ = response.send(Ok(event));
+                        } else if let BrainEvent::Error { message } = event {
+                            startup_error = Some(message);
+                        } else {
+                            bail!("Unsolicited Live command");
+                        },
+                    },
+                    _ => bail!("Unexpected Live message"),
+                },
+                _ = camera.changed() => {
+                    let jpeg = camera.borrow_and_update().clone();
+                    if let Some(jpeg) = jpeg { wire.send_screen(jpeg).await?; }
+                }
+                command = input.recv() => match command.context("Live client closed")? {
+                    LiveCommand::Observe(mut event, tx) => {
+                        ensure!(response.is_none(), "Concurrent Live requests");
+                        response = Some(tx);
+                        if let Some(message) = startup_error.take() { bail!("{message}"); }
+                        wire.observe(&mut event).await?;
+                    }
+                    LiveCommand::Audio(bytes) => wire.send_audio(&bytes).await?,
+                },
+            }
+        }
+        #[allow(unreachable_code)]
+        Ok::<_, anyhow::Error>(())
+    }.await;
+    if let Some(response) = response {
+        let _ = response.send(result.map(|_| unreachable!()));
+    }
+}
+
 impl ClientWire {
+    async fn observe(&mut self, event: &mut ClientEvent) -> Result<()> {
+        let ClientEvent::Observe {
+            observation,
+            screen_sequence,
+            ..
+        } = event
+        else {
+            unreachable!()
+        };
+        if let Some(jpeg) = observation.jpeg.take() {
+            *screen_sequence = Some(self.send_screen(jpeg).await?);
+        }
+        send(&mut self.socket, event).await
+    }
+
+    async fn send_audio(&mut self, payload: &[u8]) -> Result<()> {
+        let sequence = self
+            .audio_sequence
+            .checked_add(1)
+            .context("Audio sequence overflow")?;
+        let bytes = Frame {
+            kind: Kind::AudioIn,
+            timestamp: self.clock.elapsed().as_secs_f64(),
+            sequence,
+            payload,
+        }
+        .encode()?;
+        self.socket.send(Message::Binary(bytes.into())).await?;
+        self.audio_sequence = sequence;
+        Ok(())
+    }
     async fn send_screen(&mut self, jpeg: String) -> Result<u32> {
         let sequence = match &self.last_screen {
             Some((sequence, previous)) if previous == &jpeg => return Ok(*sequence),
@@ -421,8 +575,9 @@ pub fn serve(runtime: tokio::runtime::Runtime) -> Result<()> {
         })
         .await??;
         drop(listener);
+        let (outgoing, mut media) = mpsc::channel(16);
         let live = if bootstrap.settings.provider.is_live() {
-            match Live::connect(&bootstrap.settings).await {
+            match Live::connect(&bootstrap.settings, outgoing, bootstrap.listen_first).await {
                 Ok(live) => Some(live),
                 Err(error) => {
                     send(&mut wire, &brain_error(error)).await?;
@@ -434,13 +589,30 @@ pub fn serve(runtime: tokio::runtime::Runtime) -> Result<()> {
             && !matches!(bootstrap.settings.provider, crate::Provider::Demo);
         let mut screen = None;
         let mut voice: Option<VoiceCapture> = None;
-        while let Some(message) = receive_message(&mut wire).await? {
+        let mut audio_in = None;
+        let mut observed = false;
+        let mut audio_out = 0;
+        let clock = Instant::now();
+        loop {
+            let incoming = tokio::select! {
+                biased;
+                Some(event) = media.recv(), if live.is_some() => {
+                    if send_live_media(&mut wire, event, &mut audio_out, clock).await? { break; }
+                    continue;
+                }
+                incoming = receive_message(&mut wire) => incoming?,
+            };
+            let Some(message) = incoming else { break };
             let event: ClientEvent = match message {
                 Message::Text(data) => serde_json::from_str(data.as_str())?,
                 Message::Binary(data) => {
                     let frame = Frame::decode(&data)?;
                     match frame.kind {
                         Kind::ScreenJpeg if allow_screen => update_screen(&mut screen, frame, live.as_ref()).await?,
+                        Kind::AudioIn if live.is_some() => {
+                            audio_in = Some(media_order(frame, audio_in)?);
+                            if observed { live.as_ref().unwrap().audio(frame.payload).await?; }
+                        }
                         Kind::AudioIn => voice
                             .as_mut()
                             .context("Audio frame outside a capture")?
@@ -538,18 +710,29 @@ pub fn serve(runtime: tokio::runtime::Runtime) -> Result<()> {
                     status: r.status,
                 })
                 .collect();
+            observed = true;
             let candidate = if let Some(live) = &live {
                 let plan = live.candidate(&request, &observation, &history);
                 tokio::pin!(plan);
                 loop {
                     tokio::select! {
+                        biased;
+                        Some(event) = media.recv() => {
+                            if send_live_media(&mut wire, event, &mut audio_out, clock).await? { return Ok(()); }
+                        }
                         candidate = &mut plan => break candidate,
                         frame = receive_message(&mut wire) => {
                             match frame? {
-                                Some(Message::Binary(bytes)) if allow_screen => {
+                                Some(Message::Binary(bytes)) => {
                                     let frame = Frame::decode(&bytes)?;
-                                    ensure!(frame.kind == Kind::ScreenJpeg, "Unexpected media during a Live action");
-                                    update_screen(&mut screen, frame, Some(live)).await?;
+                                    match frame.kind {
+                                        Kind::ScreenJpeg if allow_screen => update_screen(&mut screen, frame, Some(live)).await?,
+                                        Kind::AudioIn => {
+                                            audio_in = Some(media_order(frame, audio_in)?);
+                                            live.audio(frame.payload).await?;
+                                        }
+                                        _ => bail!("Unexpected media during a Live action"),
+                                    }
                                 }
                                 None => return Ok(()),
                                 _ => bail!("Unexpected control during a Live action"),
@@ -575,6 +758,34 @@ pub fn serve(runtime: tokio::runtime::Runtime) -> Result<()> {
         }
         Ok(())
     })
+}
+
+async fn send_live_media<S: AsyncRead + AsyncWrite + Unpin>(
+    wire: &mut WebSocketStream<S>,
+    media: Media,
+    sequence: &mut u32,
+    clock: Instant,
+) -> Result<bool> {
+    match media {
+        Media::Interrupted => {
+            send(wire, &BrainEvent::Interrupted).await?;
+            Ok(true)
+        }
+        Media::Audio(payload) => {
+            *sequence = sequence
+                .checked_add(1)
+                .context("Live audio sequence overflow")?;
+            let bytes = Frame {
+                kind: Kind::VoiceOut,
+                timestamp: clock.elapsed().as_secs_f64(),
+                sequence: *sequence,
+                payload: &payload,
+            }
+            .encode()?;
+            wire.send(Message::Binary(bytes.into())).await?;
+            Ok(false)
+        }
+    }
 }
 
 async fn update_screen(
