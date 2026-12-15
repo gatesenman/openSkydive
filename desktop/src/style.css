@@ -38,6 +38,10 @@ button, select, textarea, input { outline: none; }
 .drag-handle { color: var(--subtle); flex: 1; display: flex; justify-content: center; cursor: grab; }
 .live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--good); box-shadow: 0 0 9px color-mix(in srgb, var(--good), transparent 50%); margin-right: 4px; }
 .live-dot[data-busy="true"], .pulse { animation: breathe 1.6s ease-in-out infinite; }
+.watch-control { display: flex; align-items: center; gap: 6px; margin: 5px 0; }
+.watch-control img { width: 32px; height: 19px; object-fit: contain; border-radius: 3px; background: var(--raised); }
+.watch-control button { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); }
+.watch-control button[aria-pressed="true"] { color: var(--good); }
 .icon-button { display: inline-grid; width: 29px; height: 29px; place-items: center; flex-shrink: 0; color: var(--muted); border-radius: 8px; transition: background .18s, color .18s; }
 .icon-button:not(:disabled):hover, .button.ghost:hover { background: var(--over); color: var(--text); }
 

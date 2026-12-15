@@ -1,6 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod perception;
+
 use anyhow::{Context, Result};
+use perception::Perception;
 use serde::{Deserialize, Serialize};
 use skydive_brain::{Demo, HttpPlanner, Pending, Run, Step, Vendor};
 use skydive_platform::{Native, Platform, Window};
@@ -164,7 +167,37 @@ fn stop_current(app: &AppHandle) {
         task.stopped.store(true, Ordering::SeqCst);
     }
     dismiss(app);
+    app.state::<Perception>().stop(None);
     let _ = app.emit_to("main", "task-stopped", ());
+}
+
+#[tauri::command]
+fn start_watching(window: WebviewWindow, app: AppHandle, target: String) -> Result<u64, String> {
+    require_main(&window)?;
+    Ok(app.state::<Perception>().start(target))
+}
+
+#[tauri::command]
+async fn next_watching_frame(
+    window: WebviewWindow,
+    app: AppHandle,
+    generation: u64,
+) -> Result<Option<String>, String> {
+    require_main(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Perception>().sample(generation, |target| {
+            Native.capture_window(target).map_err(error)
+        })
+    })
+    .await
+    .map_err(error)?
+}
+
+#[tauri::command]
+fn stop_watching(window: WebviewWindow, app: AppHandle, generation: u64) -> Result<(), String> {
+    require_main(&window)?;
+    app.state::<Perception>().stop(Some(generation));
+    Ok(())
 }
 
 #[tauri::command]
@@ -493,6 +526,7 @@ fn watch_escape(app: AppHandle) {
 fn main() {
     tauri::Builder::default()
         .manage(Session::default())
+        .manage(Perception::default())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             list_windows,
@@ -501,7 +535,10 @@ fn main() {
             propose,
             approve,
             reject,
-            reobserve
+            reobserve,
+            start_watching,
+            next_watching_frame,
+            stop_watching
         ])
         .setup(|app| {
             if let Some(overlay) = app.get_webview_window("overlay") {

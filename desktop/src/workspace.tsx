@@ -1,9 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowUp, ChevronDown, CircleAlert, GripHorizontal, Minus, Monitor, RefreshCw, ScanLine, Settings2, Square } from "lucide-react";
+import { ArrowUp, ChevronDown, CircleAlert, Eye, GripHorizontal, Minus, Monitor, RefreshCw, ScanLine, Settings2, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Conversation, Welcome } from "./conversation";
 import { useFloatingWindow } from "./floating";
+import { usePerception } from "./perception";
 import type { Mode } from "./protocol";
 import { SettingsDialog } from "./settings";
 import { defaults, finishTurn, loadSettings, modelLabel, modes, providers, receiveUpdate, statusMessage } from "./workspace-state";
@@ -29,6 +30,7 @@ export function Workspace() {
   const current = useRef<{ id: string; revision: number } | undefined>(undefined);
   const revision = useRef(0);
   const floating = useFloatingWindow();
+  const perception = usePerception(target, setNotice);
   const selected = windows.find(window => window.id === target);
   const locked = !!active;
 
@@ -49,6 +51,7 @@ export function Workspace() {
       revision.current++;
       setActive(undefined);
       setBusy(false);
+      perception.stop();
       setQueued("");
       if (run) edit(run.id, turn => finishTurn(turn, "stopped", statusMessage.stopped));
     });
@@ -135,8 +138,8 @@ export function Workspace() {
 
   return (
     <div className={floating.collapsed ? "bubble-wrap" : "shell"} data-theme={theme}>
-      {floating.collapsed ? <button type="button" className="bubble" aria-label="Restore openSkydive" disabled={floating.moving} onClick={() => void floating.toggle()}>
-        <img src={avatar} alt="" /><span className={locked ? "pulse" : ""} />
+      {floating.collapsed ? <button type="button" className="bubble" aria-label={perception.enabled ? "Restore openSkydive (watching)" : "Restore openSkydive"} disabled={floating.moving} onClick={() => void floating.toggle()}>
+        <img src={avatar} alt="" /><span className={locked || perception.enabled ? "pulse" : ""} />
       </button> : <>
         <header className="drag-strip" onPointerDown={event => {
           if (event.button === 0 && !(event.target as HTMLElement).closest("button")) floating.drag();
@@ -173,6 +176,7 @@ export function Workspace() {
                 <Monitor size={13} />
                 <select aria-label="Target window" value={target} disabled={locked} onChange={event => {
                   if (current.current) void stop();
+                  perception.stop();
                   setTarget(event.target.value);
                 }}>
                   <option value="">Choose window</option>
@@ -199,6 +203,17 @@ export function Workspace() {
               </div>
             </div>
           </form>
+          <div className="watch-control">
+            {perception.frame && <img src={`data:image/jpeg;base64,${perception.frame}`} alt="Live preview of the selected window" />}
+            <button type="button" aria-pressed={perception.enabled} disabled={!target} onClick={() => {
+              if (perception.enabled) perception.stop();
+              else { setNotice(""); perception.start(); }
+            }} title="Preview the selected window locally; live frames are not sent to a provider">
+              <Eye size={13} />
+              {perception.frame ? "Watching locally" : perception.enabled ? "Starting preview…" : "Watch selected window"}
+              {perception.enabled && <span> · Stop</span>}
+            </button>
+          </div>
           <div className="composer-hint"><span>{mode === "drive" ? "Every action asks first." : "No input without Drive."}</span><button type="button" onClick={() => void stop()} title="Stop or clear the highlight"><kbd>Esc</kbd> ×2 to stop</button></div>
         </footer>
         {settingsOpen && <SettingsDialog settings={settings} setSettings={setSettings} theme={theme} setTheme={setTheme} close={() => setSettingsOpen(false)} />}

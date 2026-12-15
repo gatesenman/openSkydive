@@ -298,6 +298,10 @@ fn automation() -> Result<IUIAutomation> {
     Ok(unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? })
 }
 
+fn capture_window(hwnd: HWND, rect: Rect) -> Result<String> {
+    super::capture::jpeg(hwnd, rect.width, rect.height)
+}
+
 fn observe(window: &str, image: bool) -> Result<Observation> {
     let (hwnd, pid, _, bounds) = selected(window)?;
     let _com = Apartment::enter()?;
@@ -308,7 +312,7 @@ fn observe(window: &str, image: bool) -> Result<Observation> {
         .collect();
     let rect = rect_for(bounds, bounds).context("Invalid window size")?;
     let jpeg = if image {
-        Some(super::capture::jpeg(hwnd, rect.width, rect.height)?)
+        Some(capture_window(hwnd, rect)?)
     } else {
         None
     };
@@ -652,6 +656,14 @@ fn fallback(
 }
 
 impl Platform for Native {
+    fn capture_window(&self, window: &str) -> Result<String> {
+        let (hwnd, _, _, bounds) = selected(window)?;
+        let rect = rect_for(bounds, bounds).context("Invalid window size")?;
+        let jpeg = capture_window(hwnd, rect)?;
+        selected_handle(window)?;
+        Ok(jpeg)
+    }
+
     fn windows(&self) -> Result<Vec<Window>> {
         let mut list: Vec<Window> = Vec::new();
         unsafe {

@@ -12,6 +12,9 @@ pub struct Window {
 
 pub trait Platform {
     fn windows(&self) -> Result<Vec<Window>>;
+    fn capture_window(&self, _: &str) -> Result<String> {
+        bail!("Live capture is not implemented on this platform")
+    }
     fn observe(&self, window: &str, image: bool) -> Result<Observation>;
     fn apply(
         &self,
