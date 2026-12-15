@@ -12,7 +12,7 @@ export const defaults: Settings = {
 export const providers = [
   ["demo", "Offline demo"], ["open_ai", "OpenAI-compatible"], ["anthropic", "Anthropic"], ["gemini", "Gemini"],
 ] as const;
-export const modes: [Mode, string][] = [["guide", "Guide"], ["dry-run", "Dry-run"], ["drive", "Drive"]];
+export const modes: [Mode, string][] = [["guide", "Guide"], ["dry-run", "Dry-run"], ["background", "Background"], ["drive", "Drive"]];
 export const statusMessage: Record<Status, string> = {
   preview: "Preview only. No input was sent.",
   verified: "Verified in a fresh observation of the selected window.",

@@ -61,6 +61,38 @@ async fn notepad_modes() {
         }
         println!("{mode:?}: OK");
     }
+    let initial = Native.observe(&target.id, false).unwrap();
+    let task = plan(
+        Request {
+            mode: Mode::Background,
+            window: target.id,
+            request: "type Background UI Automation E2E".into(),
+        },
+        &initial,
+        &Demo,
+    )
+    .await
+    .unwrap();
+    let id = task.proposal().id.clone();
+    let approval = task.approve(&id, Instant::now()).unwrap();
+    use windows::Win32::{
+        Foundation::POINT,
+        UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow},
+    };
+    let mut before = POINT::default();
+    let mut after = POINT::default();
+    let foreground = unsafe { GetForegroundWindow() };
+    unsafe { GetCursorPos(&mut before).unwrap() };
+    let result = Native
+        .apply(&approval, &initial, &AtomicBool::new(false))
+        .unwrap();
+    unsafe { GetCursorPos(&mut after).unwrap() };
+    assert_eq!(unsafe { GetForegroundWindow() }, foreground);
+    assert_eq!((after.x, after.y), (before.x, before.y));
+    assert_eq!(approval.verify(&result), Status::Verified);
+    println!(
+        "Background: verified text via UI Automation without moving pointer or changing foreground"
+    );
 }
 
 #[tokio::test]

@@ -9,7 +9,14 @@ pub mod media;
 pub enum Mode {
     Guide,
     DryRun,
+    Background,
     Drive,
+}
+
+impl Mode {
+    pub fn accepts_input(self) -> bool {
+        matches!(self, Self::Background | Self::Drive)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, TS, PartialEq, Eq)]
@@ -113,6 +120,24 @@ pub struct Chord {
 }
 
 impl Action {
+    pub fn supports_background(&self) -> bool {
+        match self {
+            Self::Click { .. }
+            | Self::Invoke { .. }
+            | Self::TypeText { .. }
+            | Self::SetValue { .. }
+            | Self::Scroll { .. }
+            | Self::Select { .. }
+            | Self::Expand { .. }
+            | Self::Highlight { .. }
+            | Self::Done { .. } => true,
+            Self::KeyChord { chord, .. } => {
+                chord.ctrl && !chord.shift && !chord.alt && chord.key.eq_ignore_ascii_case("a")
+            }
+            Self::DoubleClick { .. } | Self::FocusWindow { .. } | Self::LaunchApp { .. } => false,
+        }
+    }
+
     pub fn element(&self) -> Option<&str> {
         match self {
             Self::Highlight {

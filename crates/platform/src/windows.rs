@@ -19,7 +19,7 @@ use ::windows::{
     core::{BOOL, BSTR},
 };
 use anyhow::{Context, ensure};
-use skydive_protocol::{Action, Chord, Element, LocalApp, ScrollAxis};
+use skydive_protocol::{Action, Chord, Element, LocalApp, Mode, ScrollAxis};
 use std::{ffi::c_void, sync::atomic::Ordering, thread, time::Duration};
 use uuid::Uuid;
 
@@ -686,8 +686,13 @@ impl Platform for Native {
         initial: &Observation,
         stopped: &AtomicBool,
     ) -> Result<Observation> {
-        require_drive(approval, initial)?;
+        require_input_approval(approval, initial)?;
         let p = approval.proposal();
+        let background = p.mode == Mode::Background;
+        ensure!(
+            !background || p.action.supports_background(),
+            "This action needs Drive; Background uses accessibility without injecting input"
+        );
         ready(stopped)?;
         match p.action {
             Action::Highlight { .. } => bail!("Preview cannot post input"),
@@ -751,6 +756,10 @@ impl Platform for Native {
         );
         ready(stopped)?;
         if !pattern_action(&p.action, target, stopped)? {
+            ensure!(
+                !background,
+                "Target does not support this action in Background mode"
+            );
             fallback(&p.action, target, &uia, hwnd, &p.window, bounds, stopped)?;
         }
         observe(&p.window, false)

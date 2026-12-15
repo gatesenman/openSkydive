@@ -861,6 +861,7 @@
         "enum": [
           "guide",
           "dry-run",
+          "background",
           "drive"
         ],
         "type": "string"
@@ -986,6 +987,7 @@
         "enum": [
           "guide",
           "dry-run",
+          "background",
           "drive"
         ],
         "type": "string"
@@ -1360,6 +1362,7 @@
         "enum": [
           "guide",
           "dry-run",
+          "background",
           "drive"
         ],
         "type": "string"

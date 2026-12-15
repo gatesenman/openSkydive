@@ -30,7 +30,7 @@ impl Pending {
             "Approval expired; request a new proposal"
         );
         ensure!(
-            self.proposal.needs_approval && self.proposal.mode == Mode::Drive,
+            self.proposal.needs_approval && self.proposal.mode.accepts_input(),
             "Action is preview only"
         );
         Ok(Approved(self.proposal))
@@ -143,6 +143,10 @@ fn prepare(
     mut action: Action,
     now: Instant,
 ) -> Result<Pending> {
+    ensure!(
+        mode != Mode::Background || action.supports_background(),
+        "This action needs Drive; Background uses accessibility without injecting input"
+    );
     let target = action
         .element()
         .map(|id| unique_element(observation, id))
@@ -171,7 +175,7 @@ fn prepare(
             let target = target.ok_or_else(|| anyhow::anyhow!("Missing text target"))?;
             ensure!(target.editable, "Element is not editable");
             *intent = format!("Replace text in {label}.");
-            (target.rect, mode == Mode::Drive)
+            (target.rect, mode.accepts_input())
         }
         Action::Highlight { target, intent } => {
             ensure!(
@@ -186,7 +190,7 @@ fn prepare(
         }
         Action::Click { intent, .. } | Action::Invoke { intent, .. } => {
             *intent = format!("Activate {label}.");
-            (target.unwrap().rect, mode == Mode::Drive)
+            (target.unwrap().rect, mode.accepts_input())
         }
         Action::DoubleClick { intent, .. } => {
             *intent = format!("Double-click {label}.");
@@ -196,7 +200,7 @@ fn prepare(
             chord.key.make_ascii_lowercase();
             ensure!(valid_chord(chord), "Unsupported or system-wide key chord");
             *intent = format!("Press {} in {label}.", chord.label());
-            (target.unwrap().rect, mode == Mode::Drive)
+            (target.unwrap().rect, mode.accepts_input())
         }
         Action::Scroll {
             axis,
@@ -209,17 +213,17 @@ fn prepare(
                 "Scroll requires 1–5 steps"
             );
             *intent = format!("Scroll {label} ({axis:?}, {steps} steps).");
-            (target.unwrap().rect, mode == Mode::Drive)
+            (target.unwrap().rect, mode.accepts_input())
         }
         Action::Select { intent, .. } => {
             *intent = format!("Select {label}.");
-            (target.unwrap().rect, mode == Mode::Drive)
+            (target.unwrap().rect, mode.accepts_input())
         }
         Action::Expand {
             expanded, intent, ..
         } => {
             *intent = format!("{} {label}.", if *expanded { "Expand" } else { "Collapse" });
-            (target.unwrap().rect, mode == Mode::Drive)
+            (target.unwrap().rect, mode.accepts_input())
         }
         Action::FocusWindow { intent } => {
             *intent = "Focus the selected window.".into();
@@ -360,6 +364,41 @@ mod tests {
                 let pending =
                     prepare(mode, &observation(), action.clone(), Instant::now()).unwrap();
                 assert_eq!(pending.proposal().needs_approval, mode == Mode::Drive);
+            }
+        }
+    }
+
+    #[test]
+    fn background_requires_approval_and_rejects_actions_that_need_foreground_input() {
+        for (input, allowed) in [
+            (r#"{"kind":"invoke","element":"editor","intent":""}"#, true),
+            (
+                r#"{"kind":"key_chord","element":"editor","chord":{"ctrl":true,"alt":false,"shift":false,"key":"A"},"intent":""}"#,
+                true,
+            ),
+            (
+                r#"{"kind":"key_chord","element":"editor","chord":{"ctrl":true,"alt":false,"shift":false,"key":"w"},"intent":""}"#,
+                false,
+            ),
+            (
+                r#"{"kind":"launch_app","app":"calculator","intent":""}"#,
+                false,
+            ),
+            (r#"{"kind":"focus_window","intent":""}"#, false),
+            (
+                r#"{"kind":"double_click","element":"editor","intent":""}"#,
+                false,
+            ),
+        ] {
+            let action = serde_json::from_str(input).unwrap();
+            let step = prepare(Mode::Background, &observation(), action, Instant::now());
+            if allowed {
+                let pending = step.unwrap();
+                assert!(pending.proposal().needs_approval);
+                let id = pending.proposal().id.clone();
+                assert!(pending.approve(&id, Instant::now()).is_ok());
+            } else {
+                assert!(step.is_err());
             }
         }
     }

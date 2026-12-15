@@ -67,7 +67,7 @@ export function Workspace() {
     edit(id, turn => receiveUpdate(turn, update));
     if (!update.proposal?.needs_approval) {
       setActive(undefined);
-      if (update.proposal?.mode === "drive" || !update.proposal) current.current = undefined;
+      if (update.proposal?.mode === "drive" || update.proposal?.mode === "background" || !update.proposal) current.current = undefined;
     }
   }
 
@@ -216,7 +216,7 @@ export function Workspace() {
               {perception.enabled && <span> · Stop</span>}
             </button>
           </div>
-          <div className="composer-hint"><span>{mode === "drive" ? "Every action asks first." : "No input without Drive."}</span><button type="button" onClick={() => void stop()} title="Stop or clear the highlight"><kbd>Esc</kbd> ×2 to stop</button></div>
+          <div className="composer-hint"><span>{mode === "background" ? "Accessibility only. Every action asks first." : mode === "drive" ? "Every action asks first." : "Preview only. No input."}</span><button type="button" onClick={() => void stop()} title="Stop or clear the highlight"><kbd>Esc</kbd> ×2 to stop</button></div>
         </footer>
         {settingsOpen && <SettingsDialog settings={settings} setSettings={setSettings} theme={theme} setTheme={setTheme} close={() => setSettingsOpen(false)} />}
       </>}

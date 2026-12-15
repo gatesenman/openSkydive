@@ -28,7 +28,7 @@ export function Welcome({ target, demo, suggest }: {
       <div className="welcome-mark" aria-hidden="true"><img src={avatar} alt="" /></div>
       <div className="welcome-label" title={target}>{target ?? "YOUR DESKTOP COPILOT"}</div>
       <h1>{scene === "calculator" ? "Let’s run the numbers." : scene === "editor" ? "Let’s work on your draft." : "What are we working on?"}</h1>
-      <p>{target ? "Ask for direction, a preview, or help acting in this window." : "Choose a window, describe a task, and follow along."}<br />Every Drive action stays under your control.</p>
+      <p>{target ? "Ask for direction, a preview, or help acting in this window." : "Choose a window, describe a task, and follow along."}<br />Actions that change the desktop ask first.</p>
       <div className="suggestions">
         {prompts.map(({ icon: Icon, title, detail, request }) =>
           <button type="button" className="suggestion" key={request} onClick={() => suggest(request)}>
@@ -68,7 +68,7 @@ function StepDetails({ step, busy, actionable, decide }: {
       </div>
       {status === "pending" && actionable
         ? <div className="step-footer">
-          <span>Drive needs your confirmation.</span>
+          <span>{proposal.mode === "background" ? "Background" : "Drive"} needs your confirmation.</span>
           <div className="flex items-center gap-2">
             <button type="button" className="button secondary" disabled={busy} onClick={() => decide(proposal.id, false)}>Reject</button>
             <button type="button" className="button primary" disabled={busy} onClick={() => decide(proposal.id, true)}><Check size={15} /> Review &amp; approve</button>

@@ -48,14 +48,14 @@ impl Platform for Native {
     }
 }
 
-pub fn require_drive(approval: &Approved, initial: &Observation) -> Result<()> {
+pub fn require_input_approval(approval: &Approved, initial: &Observation) -> Result<()> {
     let proposal = approval.proposal();
-    if proposal.mode != skydive_protocol::Mode::Drive
+    if !proposal.mode.accepts_input()
         || !proposal.needs_approval
         || proposal.window != initial.window
         || proposal.snapshot != initial.snapshot
     {
-        bail!("Approval is not bound to this Drive observation");
+        bail!("Approval is not bound to this observation");
     }
     Ok(())
 }
@@ -105,12 +105,12 @@ mod tests {
         let id = pending.proposal().id.clone();
         let approval = pending.approve(&id, Instant::now()).unwrap();
 
-        assert!(require_drive(&approval, &initial).is_ok());
+        assert!(require_input_approval(&approval, &initial).is_ok());
         let mut later = initial.clone();
         later.snapshot = "later-frame".into();
-        assert!(require_drive(&approval, &later).is_err());
+        assert!(require_input_approval(&approval, &later).is_err());
         let mut unrelated = initial;
         unrelated.window = "other-window".into();
-        assert!(require_drive(&approval, &unrelated).is_err());
+        assert!(require_input_approval(&approval, &unrelated).is_err());
     }
 }

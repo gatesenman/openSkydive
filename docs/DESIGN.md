@@ -12,6 +12,7 @@ or verified. The first reference workflow is inserting text into a test editor.
 | Guide | Explain and highlight; the person performs the step. Re-observe on request. |
 | Dry-run | Preview the proposed operation; send no input. |
 | Drive | Wait for human approval before a write; revalidate the window and target, perform the write, and verify it from a new observation. |
+| Background | Also requires approval, but only uses target-local accessibility patterns. No fallback to global pointer, keyboard, focus, or launch. |
 
 ## Architecture
 
@@ -64,7 +65,10 @@ in-flight proposal or stale approval. Preview is not execution.
 
 - Share only the explicitly selected window; do not capture unrelated windows.
   Treat all observed pixels and accessibility strings as untrusted data.
-- Guide and Dry-run have no input code path. Drive prefers UIA patterns for
+- Guide and Dry-run have no input code path. Background uses only UIA patterns
+  and fails if the control does not expose the required pattern. A target app
+  may still respond to an accessibility action by changing its own state.
+  Drive prefers UIA patterns for
   activation, text replacement, selection, expansion and scrolling. Mouse and
   keyboard fallbacks check the foreground window and element. Launch is limited
   to Calculator and Notepad; there is no arbitrary command or executable.
