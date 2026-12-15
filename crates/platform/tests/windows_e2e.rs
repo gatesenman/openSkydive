@@ -92,6 +92,9 @@ async fn calculator_and_notepad_multi_step() {
             request: request.into(),
         });
         let stopped = AtomicBool::new(false);
+        let mut gate_ms = Vec::new();
+        let mut execute_observe_ms = Vec::new();
+        let mut next_frame_ms = Vec::new();
         loop {
             match run.next(&frame, &Demo, &stopped).await.unwrap() {
                 Step::Proposal(pending) => {
@@ -99,16 +102,24 @@ async fn calculator_and_notepad_multi_step() {
                     assert!(p.needs_approval);
                     let id = p.id.clone();
                     let intent = p.action.intent().to_owned();
-                    let approval = pending.approve(&id, Instant::now()).unwrap();
+                    let gate_started = Instant::now();
+                    let approval = pending.approve(&id, gate_started).unwrap();
+                    gate_ms.push(elapsed_ms(gate_started));
+                    let execution_started = Instant::now();
                     let fresh = Native
                         .apply(&approval, &frame, &stopped)
                         .unwrap_or_else(|err| panic!("{title}: {intent}: {err}"));
+                    execute_observe_ms.push(elapsed_ms(execution_started));
                     assert_ne!(fresh.snapshot, frame.snapshot);
                     let status = run.record(approval, &fresh).unwrap();
                     assert!(
                         matches!(status, Status::Applied | Status::Verified),
                         "{intent}: {status:?}"
                     );
+                    let started = Instant::now();
+                    let image = Native.capture_window(&fresh.window).unwrap();
+                    assert!(!image.is_empty());
+                    next_frame_ms.push(elapsed_ms(started));
                     println!("{title}: {intent} {status:?}");
                     frame = fresh;
                 }
@@ -121,6 +132,13 @@ async fn calculator_and_notepad_multi_step() {
                 }
             }
         }
+        summarize_latency(&title, "local_gate", &mut gate_ms);
+        summarize_latency(
+            &title,
+            "native_execute_and_observe",
+            &mut execute_observe_ms,
+        );
+        summarize_latency(&title, "capture_next_frame", &mut next_frame_ms);
         if request.starts_with("type ") {
             assert!(
                 frame
@@ -144,4 +162,19 @@ async fn calculator_and_notepad_multi_step() {
             println!("Screenshot: {}", path.display());
         }
     }
+}
+
+fn elapsed_ms(started: Instant) -> f64 {
+    started.elapsed().as_secs_f64() * 1000.
+}
+
+fn summarize_latency(target: &str, stage: &str, durations: &mut [f64]) {
+    durations.sort_by(f64::total_cmp);
+    let percentile = |percent: usize| durations[(durations.len() * percent).div_ceil(100) - 1];
+    println!(
+        "{target}: {stage}_ms n={} p50={:.2} p95={:.2}",
+        durations.len(),
+        percentile(50),
+        percentile(95)
+    );
 }

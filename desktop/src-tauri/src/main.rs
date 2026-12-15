@@ -204,12 +204,27 @@ async fn next_watching_frame(
 ) -> Result<Option<String>, String> {
     require_main(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<Perception>().sample(generation, |target| {
+        let capture_started = Instant::now();
+        let frame = app.state::<Perception>().sample(generation, |target| {
             Native.capture_window(target).map_err(error)
-        })
+        })?;
+        if frame.is_some() {
+            trace_latency("capture_to_preview_reply", capture_started);
+        }
+        Ok(frame)
     })
     .await
     .map_err(error)?
+}
+
+fn trace_latency(stage: &str, started: Instant) {
+    #[cfg(debug_assertions)]
+    eprintln!(
+        "openskydive.latency {stage}_ms={:.2}",
+        started.elapsed().as_secs_f64() * 1000.
+    );
+    #[cfg(not(debug_assertions))]
+    let _ = (stage, started);
 }
 
 #[tauri::command]
@@ -462,8 +477,12 @@ async fn approve(
             if active.stopped.load(Ordering::SeqCst) {
                 return Ok((flow, Status::Stopped, None, None));
             }
-            let approval = pending.approve(&id, Instant::now())?;
+            let gate_started = Instant::now();
+            let approval = pending.approve(&id, gate_started)?;
+            trace_latency("local_gate", gate_started);
+            let execution_started = Instant::now();
             let mut fresh = Native.apply(&approval, &observation, &active.stopped)?;
+            trace_latency("native_execute_and_observe", execution_started);
             let status = flow.run.record(approval, &fresh)?;
             let mut warning = None;
             if !active.stopped.load(Ordering::SeqCst)
@@ -474,6 +493,10 @@ async fn approve(
                     Ok(with_image) => fresh = with_image,
                     Err(err) => warning = Some(err.to_string()),
                 }
+                trace_latency(
+                    "execution_start_to_next_observation_ready",
+                    execution_started,
+                );
             }
             Ok((flow, status, Some(fresh), warning))
         })
