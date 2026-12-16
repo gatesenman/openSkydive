@@ -36,7 +36,7 @@ exposed in the macOS app or that the Rust reference clients have GUI parity.
 | Hold-to-talk shortcut and release | Aligned | `Client/InputTap.swift`, `Client/Audio.swift` → `native/main.rs`, `desktop/src/voice.ts`: Ctrl+Space, tested through WAV → STT → Notepad. |
 | Companion flight, target border, intent bubble | Partial | `Client/UI/{Overlay,Flight,BuddyViews}.swift` → `desktop/src/main.tsx`, `desktop/src/style.css`, `native/main.rs`: click-through flight and arrival-gated action exist; latest visual check did not conclusively capture movement. |
 | Companion state machine, pointer follow, audio rings, trail, pause/error/done animation | Partial | `Client/UI/{BuddyModel,BuddyViews}.swift` → status dot, task cards and Mini status; not the complete reference states/animations. |
-| Draw, circle, arrow, clear / inspect detail | Partial | `Core/Commands.swift`, `Client/UI/Overlay.swift`, `ff/commands.py` → the panel's selected-window inspector and CLI `inspect --window` show local accessibility hierarchy metadata and bounds without images or edit values. No overlay ink commands. |
+| Draw, circle, arrow, clear / inspect detail | Partial | `Core/Commands.swift`, `Client/UI/Overlay.swift`, `ff/commands.py` → the panel's selected-window inspector and CLI `inspect --window` show local accessibility hierarchy metadata and bounds without images or edit values. The inspector can circle or point to one freshly observed control in the click-through overlay and clear that annotation. No freehand drawing or provider-driven ink. |
 | Task book, activation, notes, history | Partial | `ff/tasks/`, `App/{HistoryView,AppState}.swift` → local action-receipt history with read-only control re-highlight, plus in-memory Continue for a safely interrupted non-Live task. No managed task book, persistent task checkpoints, or notes. |
 | Onboarding wizard and permission remediation | Partial | `App/OnboardingView.swift`, `Client/PermissionAdvance.swift` → four-step first-run wizard for permissions and target selection, provider/key, data disclosure, and a local no-input accessibility test. Includes default microphone diagnostics and a Windows privacy link; no provider connection test, active microphone permission probe, or other platforms' remediation links. |
 | App share and curated screenshots | Missing | `App/{ShareView,Shots}.swift` → troubleshooting evidence scripts only. |
@@ -142,8 +142,8 @@ The following gaps remain separate implementation work:
   movement, overlap and physical/logical pixel boundaries. No broadening of
   the current capture scope was shipped. Evidence captures exercise actual
   workflows, not the reference's separate synthetic presentation renderer.
-- **Ink:** highlights currently describe one rectangle; add non-executing
-  annotation shapes and clearing independently of the read-only inspector.
+- **Ink:** circles and arrows are scoped to an accessible control selected
+  in the inspector. Freehand drawing and provider-driven ink remain open.
 - **Decisions and provider adapters:** the standalone Decisions/Jev CLI
   does not replace the bundled planner decision. Gemini Computer Use still lacks
   drag and a provider-side acknowledgement path.

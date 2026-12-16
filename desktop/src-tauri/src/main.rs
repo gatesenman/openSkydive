@@ -12,7 +12,7 @@ use openskydive_desktop::{
     brain_link::{BrainClient, LiveEvent},
 };
 use perception::Perception;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use skydive_brain::{Pending, Run, Step};
 use skydive_platform::{Inspection, Native, Platform, Window};
 use skydive_protocol::{Action, Observation, Request, Status, Update};
@@ -649,7 +649,7 @@ async fn advance(
         geometry,
         &proposal.id,
         proposal.action.intent(),
-        false,
+        SceneMark::Flight,
     )?;
     let approval_deadline_ms = proposal.needs_approval.then(|| {
         let remaining = pending.remaining(Instant::now());
@@ -717,7 +717,7 @@ fn show_scene(
     geometry: FlightGeometry,
     id: &str,
     intent: &str,
-    replay: bool,
+    mark: SceneMark,
 ) -> Result<(), String> {
     overlay.set_position(geometry.position).map_err(error)?;
     overlay.set_size(geometry.size).map_err(error)?;
@@ -733,7 +733,7 @@ fn show_scene(
                 panel: geometry.panel,
                 path: geometry.path,
                 label_left: geometry.label_left,
-                replay,
+                mark,
             },
         )
         .map_err(error)
@@ -747,7 +747,23 @@ struct SceneHighlight<'a> {
     panel: [f64; 4],
     path: [[f64; 2]; 3],
     label_left: bool,
-    replay: bool,
+    mark: SceneMark,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SceneMark {
+    Flight,
+    Replay,
+    Circle,
+    Arrow,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Annotation {
+    Circle,
+    Arrow,
 }
 
 #[tauri::command]
@@ -758,13 +774,45 @@ async fn replay_highlight(
     element: String,
 ) -> Result<(), String> {
     require_main(&window)?;
+    show_local_mark(&app, target, element, SceneMark::Replay).await
+}
+
+#[tauri::command]
+async fn annotate_control(
+    window: WebviewWindow,
+    app: AppHandle,
+    target: String,
+    element: String,
+    annotation: Annotation,
+) -> Result<(), String> {
+    require_main(&window)?;
+    let mark = match annotation {
+        Annotation::Circle => SceneMark::Circle,
+        Annotation::Arrow => SceneMark::Arrow,
+    };
+    show_local_mark(&app, target, element, mark).await
+}
+
+#[tauri::command]
+fn clear_annotation(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+    require_main(&window)?;
+    app.emit_to("overlay", "clear-annotation", ())
+        .map_err(error)
+}
+
+async fn show_local_mark(
+    app: &AppHandle,
+    target: String,
+    element: String,
+    mark: SceneMark,
+) -> Result<(), String> {
     let (rect, (x, y)) = tauri::async_runtime::spawn_blocking(move || -> Result<_> {
         let observation = Native.observe(&target, false)?;
         let rect = observation
             .elements
             .into_iter()
             .find(|node| node.id == element)
-            .context("Historical control is no longer visible")?
+            .context("Control is no longer visible")?
             .rect;
         Ok((rect, Native.screen_position(&target, rect)?))
     })
@@ -783,19 +831,19 @@ async fn replay_highlight(
     .map_err(|_| "Companion overlay is not ready")?;
     let state = app.state::<Session>();
     let active = state.0.lock().unwrap();
-    if active
-        .as_ref()
-        .is_some_and(|task| task.pending.lock().unwrap().is_some())
-    {
-        return Err("Finish the current action before replaying history".into());
+    if active.as_ref().is_some_and(|task| {
+        task.pending.lock().unwrap().is_some() || task.companion.lock().unwrap().is_some()
+    }) {
+        return Err("Finish the current action before marking a control".into());
     }
-    let geometry = scene_geometry(&app, &overlay, x, y, rect)?;
+    overlay.set_ignore_cursor_events(true).map_err(error)?;
+    let geometry = scene_geometry(app, &overlay, x, y, rect)?;
     show_scene(
         &overlay,
         geometry,
         &uuid::Uuid::new_v4().to_string(),
-        "Action history",
-        true,
+        "",
+        mark,
     )
 }
 
@@ -1259,6 +1307,8 @@ fn main() {
             reobserve,
             inspect_target,
             replay_highlight,
+            annotate_control,
+            clear_annotation,
             policy::application_policy,
             policy::set_application_policy,
             check_microphone,

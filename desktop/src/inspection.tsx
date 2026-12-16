@@ -15,6 +15,25 @@ export function InspectionDialog({ target, title, close }: { target: string; tit
   const [result, setResult] = useState<Inspection>();
   const [failure, setFailure] = useState("");
   const [refresh, setRefresh] = useState(0);
+  const [annotationStatus, setAnnotationStatus] = useState("");
+
+  async function annotate(element: string, annotation: "circle" | "arrow") {
+    try {
+      await invoke("annotate_control", { target, element, annotation });
+      setAnnotationStatus(annotation === "circle" ? "Circle shown." : "Arrow shown.");
+    } catch (error) {
+      setAnnotationStatus(String(error));
+    }
+  }
+
+  async function clearAnnotation() {
+    try {
+      await invoke("clear_annotation");
+      setAnnotationStatus("Annotation cleared.");
+    } catch (error) {
+      setAnnotationStatus(String(error));
+    }
+  }
 
   useEffect(() => { dialog.current?.showModal(); }, []);
   useEffect(() => {
@@ -48,12 +67,18 @@ export function InspectionDialog({ target, title, close }: { target: string; tit
                 <p>ID: {element.id} · Parent: {element.parent ?? "None"}</p>
                 <p>Bounds: {element.rect.x}, {element.rect.y} · {element.rect.width} × {element.rect.height} px</p>
                 <p>{element.enabled ? "Enabled" : "Disabled"} · {element.editable ? "Editable" : "Not editable"}</p>
+                <div className="settings-actions">
+                  <button type="button" className="button secondary" onClick={() => void annotate(element.id, "circle")}>Circle control</button>
+                  <button type="button" className="button secondary" onClick={() => void annotate(element.id, "arrow")}>Point to control</button>
+                </div>
               </details>
             </li>)}
           </ul> : null}
           <button type="button" className="button secondary" disabled={!result && !failure} onClick={() => setRefresh(value => value + 1)}>
             Refresh inspection
           </button>
+          <button type="button" className="button secondary" onClick={() => void clearAnnotation()}>Clear annotation</button>
+          <p role="status">{annotationStatus}</p>
         </section>
       </div>
     </div>

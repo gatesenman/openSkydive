@@ -67,6 +67,20 @@ binary media. Native execution and approvals stay in the desktop process.
 Drive stops after at most eight actions. A provider's completion message is
 not proof that an arbitrary action had its intended effect.
 
+- **Setup and inspection:** first-run Windows accessibility and microphone
+  readiness, provider configuration, and data disclosure. The local inspector
+  can circle or point to a control without sending input.
+- **Local safeguards:** approval countdowns, per-app/per-action policy, and
+  an action history that can re-highlight a control without replaying input.
+  Continue replans supported interrupted non-Live tasks from a fresh observation.
+- **Recovery and timing:** a dropped planner connection can restart, and a
+  typed Live task can replan after a provider disconnect. The latency panel
+  shows push-to-talk speech-to-action, action-to-next-frame, and frame-to-planner
+  timing. It does not measure Live turns.
+- **Capture scope:** sharing is opt-in and limited to the selected window.
+  Whole-display capture, private-window masking, and all-windows app sharing
+  are not supported.
+
 ## Providers and voice
 
 | Provider | Input and replies |
@@ -74,7 +88,7 @@ not proof that an arbitrary action had its intended effect.
 | Offline demo | Local fixtures; no provider key needed. |
 | OpenAI-compatible | HTTP planning, hold-to-talk transcription with partial text, and optional provider speech. |
 | Anthropic / Gemini | HTTP planning; optional local Windows speech for task summaries. |
-| Gemini Computer Use | Opt-in selected-window screenshots. Grounded click and replacement-text proposals require local confirmation. Mock-tested only. |
+| Gemini Computer Use | Opt-in selected-window screenshots. Grounded click, replacement text, scroll, and point-bound key chords require local confirmation. No drag. Mock-tested only. |
 | OpenAI Realtime / Gemini Live | Task-scoped WebSocket, optional selected-window frames, opt-in microphone and direct PCM playback. |
 | Qwen Omni (experimental) | DashScope WebSocket with optional selected-window images, opt-in 16 kHz microphone audio and gated actions. Verified against a loopback mock. |
 
@@ -85,6 +99,10 @@ for a spoken instruction. If the provider detects speech interrupting a
 response, playback and the current task stop; a new request starts a new
 session. Completed actions are not undone. Use headphones to avoid speaker
 feedback into the mic.
+
+Live tools can find and check accessible controls, show a plain-text update
+(`say`), and read current task status (`task`). They cannot delegate or queue
+tasks.
 
 For a standalone assessment, run `openskydive decide --backend openai --text "evidence"`
 or use `--backend jev`. Set `OPENAI_API_KEY` or `TYPESAFE_API_KEY`, respectively.

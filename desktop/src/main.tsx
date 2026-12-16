@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { MousePointer2 } from "lucide-react";
+import { ArrowDownRight, MousePointer2 } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createRoot } from "react-dom/client";
 import { Workspace } from "./workspace";
@@ -11,7 +11,8 @@ const avatar = new URL("../icon.svg", import.meta.url).href;
 type Scene = {
   id: string; intent: string; rect: [number, number, number, number];
   panel: [number, number, number, number];
-  path: [[number, number], [number, number], [number, number]]; label_left: boolean; replay: boolean;
+  path: [[number, number], [number, number], [number, number]]; label_left: boolean;
+  mark: "flight" | "replay" | "circle" | "arrow";
 };
 
 function Overlay() {
@@ -21,8 +22,11 @@ function Overlay() {
     const subscription = listen<Scene>("highlight", event => setScene(event.payload));
     const movement = listen<Scene["panel"]>("outline-mask", event =>
       setScene(previous => previous && { ...previous, panel: event.payload }));
-    void Promise.all([subscription, movement]).then(() => invoke("companion_ready")).catch(console.error);
-    return () => { for (const listener of [subscription, movement]) void listener.then(unlisten => unlisten()); };
+    const clear = listen("clear-annotation", () =>
+      setScene(previous => previous?.mark === "circle" || previous?.mark === "arrow" ? undefined : previous));
+    const listeners = [subscription, movement, clear];
+    void Promise.all(listeners).then(() => invoke("companion_ready")).catch(console.error);
+    return () => { for (const listener of listeners) void listener.then(unlisten => unlisten()); };
   }, []);
   return scene ? <CompanionFlight key={scene.id} scene={scene} /> : null;
 }
@@ -65,9 +69,12 @@ function CompanionFlight({ scene }: { scene: Scene }) {
   } as CSSProperties;
   return <div className="scene">
     <div style={{ position: "absolute", inset: 0, clipPath: outlineMask }}>
-      <div className="outline" style={{ left, top, width, height }} />
+      {scene.mark === "arrow"
+        ? <ArrowDownRight className="annotation-arrow" style={{ left, top }} role="img" aria-label="Arrow annotation" />
+        : <div className="outline" data-circle={scene.mark === "circle"} style={{ left, top, width, height }}
+            role={scene.mark === "circle" ? "img" : undefined} aria-label={scene.mark === "circle" ? "Circle annotation" : undefined} />}
     </div>
-    {!scene.replay && <div className="scene-flight" style={flight} ref={cursor}>
+    {scene.mark === "flight" && <div className="scene-flight" style={flight} ref={cursor}>
       <MousePointer2 size={18} className="scene-pointer" aria-hidden />
       <div className="scene-buddy" data-left={scene.label_left}>
         <img src={avatar} alt="" />

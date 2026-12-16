@@ -177,6 +177,8 @@ button, select, textarea, input { outline: none; }
 .overlay body { padding: 0; }
 .scene { position: relative; height: 100%; }
 .outline { position: absolute; border: 2px solid #62eed0; border-radius: 7px; box-shadow: inset 0 0 8px #42ffd222; animation: appear .23s ease both; }
+.outline[data-circle="true"] { border: 3px solid #62eed0; border-radius: 50%; }
+.annotation-arrow { position: absolute; width: 38px; height: 38px; transform: translate(-30%, -30%); color: #62eed0; filter: drop-shadow(0 1px 3px #08171790); }
 .scene-flight { position: absolute; left: var(--end-x); top: var(--end-y); animation: companion-fly .48s both; }
 .scene-pointer { display: block; color: #172d2c; fill: #6af5d4; filter: drop-shadow(0 1px 3px #08171790); transform: translate(-3px, -3px); }
 .scene-buddy { position: absolute; left: 14px; top: 12px; display: flex; align-items: center; gap: 6px; width: max-content; max-width: 172px; padding: 4px 9px 4px 4px;

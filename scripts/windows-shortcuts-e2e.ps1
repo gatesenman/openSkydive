@@ -144,8 +144,8 @@ try {
     }
     $panel = Start-Process $exe -WindowStyle Hidden -RedirectStandardError $panelLog -PassThru
     $automation = [Windows.Automation.AutomationElement]
+    $pidCondition = [Windows.Automation.PropertyCondition]::new($automation::ProcessIdProperty, $panel.Id)
     $window = Wait-For 'native panel HWND' {
-        $pidCondition = [Windows.Automation.PropertyCondition]::new($automation::ProcessIdProperty, $panel.Id)
         $nameCondition = [Windows.Automation.PropertyCondition]::new($automation::NameProperty, 'openSkydive')
         $automation::RootElement.FindFirst([Windows.Automation.TreeScope]::Children, [Windows.Automation.AndCondition]::new($pidCondition, $nameCondition))
     }
@@ -204,10 +204,25 @@ try {
         }
         if (Named $window 'Disposable shortcut test document') { throw 'Inspection exposed the editor value' }
         Save-FinalScreen 'inspector'
+        $control = Wait-For 'inspector editor row' {
+            $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
+                Where-Object { $_.Current.Name -match '^Text Editor.+(edit|document)$' } | Select-Object -First 1
+        }
+        Press $control.Current.Name
+        Press 'Circle control'
+        $overlay = Wait-For 'circle annotation rendered' {
+            $automation::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $pidCondition) |
+                Where-Object { $_.Current.NativeWindowHandle -ne $hwnd.ToInt32() -and (Named $_ 'Circle annotation') } |
+                Select-Object -First 1
+        }
+        Press 'Point to control'
+        $null = Wait-For 'arrow annotation rendered' { Named $overlay 'Arrow annotation' }
+        Press 'Clear annotation'
+        $null = Wait-For 'annotation cleared' { -not (Named $overlay 'Arrow annotation') }
         Press 'Refresh inspection'
         Press 'Close inspection'
         $null = Wait-For 'inspection closed' { -not (Named $window 'Inspect selected window') }
-        Write-Host 'Inspection: accessible elements shown without the scratch editor value'
+        Write-Host 'Inspection: accessible elements shown without the scratch editor value; overlay circle and arrow rendered and cleared'
         return
     }
     Press 'Settings'
