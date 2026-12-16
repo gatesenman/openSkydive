@@ -554,6 +554,7 @@ async fn advance(
             id: &proposal.id,
             intent: proposal.action.intent(),
             rect: geometry.rect,
+            panel: geometry.panel,
             path: geometry.path,
             label_left: geometry.label_left,
         },
@@ -592,6 +593,7 @@ struct SceneHighlight<'a> {
     id: &'a str,
     intent: &'a str,
     rect: [f64; 4],
+    panel: [f64; 4],
     path: [[f64; 2]; 3],
     label_left: bool,
 }
@@ -600,6 +602,7 @@ struct FlightGeometry {
     position: PhysicalPosition<i32>,
     size: PhysicalSize<u32>,
     rect: [f64; 4],
+    panel: [f64; 4],
     path: [[f64; 2]; 3],
     label_left: bool,
 }
@@ -646,9 +649,27 @@ fn flight_geometry(
             width / f64::from(size.width),
             height / f64::from(size.height),
         ],
+        panel: panel_mask(position, size, [px, py, pw, ph]),
         path: [fractions(start), fractions(mid), fractions(end)],
         label_left,
     }
+}
+
+fn panel_mask(
+    position: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
+    [x, y, width, height]: [f64; 4],
+) -> [f64; 4] {
+    let horizontal =
+        |x: f64| ((x - f64::from(position.x)) / f64::from(size.width.max(1))).clamp(0.0, 1.0);
+    let vertical =
+        |y: f64| ((y - f64::from(position.y)) / f64::from(size.height.max(1))).clamp(0.0, 1.0);
+    [
+        horizontal(x),
+        vertical(y),
+        horizontal(x + width),
+        vertical(y + height),
+    ]
 }
 
 #[tauri::command]
@@ -955,6 +976,36 @@ fn main() {
         .manage(Perception::default())
         .manage(voice::Voice::default())
         .manage(voice::Speaker::default())
+        .on_window_event(|window, event| {
+            if window.label() != "main"
+                || !matches!(
+                    event,
+                    tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_)
+                )
+            {
+                return;
+            }
+            if let Some(overlay) = window.get_webview_window("overlay") {
+                if let (Ok(panel), Ok(panel_size), Ok(position), Ok(size)) = (
+                    window.outer_position(),
+                    window.outer_size(),
+                    overlay.outer_position(),
+                    overlay.outer_size(),
+                ) {
+                    let mask = panel_mask(
+                        position,
+                        size,
+                        [
+                            panel.x.into(),
+                            panel.y.into(),
+                            panel_size.width.into(),
+                            panel_size.height.into(),
+                        ],
+                    );
+                    let _ = overlay.emit("outline-mask", mask);
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             list_windows,
             save_key,
@@ -1054,6 +1105,23 @@ mod tests {
         assert!((end[0] + 60.0).abs() < 0.001 && (end[1] - 120.0).abs() < 0.001);
         assert!(middle[1] < start[1].min(end[1]));
         assert!(flight.label_left);
+    }
+
+    #[test]
+    fn companion_outline_masks_the_panel_inside_the_overlay() {
+        let flight = flight_geometry(
+            [20.0, 30.0, 300.0, 350.0],
+            [90.0, 70.0, 120.0, 200.0],
+            1.25,
+            None,
+        );
+        let [left, top, right, bottom] = flight.panel;
+        let x = |v| f64::from(flight.position.x) + v * f64::from(flight.size.width);
+        let y = |v| f64::from(flight.position.y) + v * f64::from(flight.size.height);
+        assert!((x(left) - 90.0).abs() < 0.001);
+        assert!((y(top) - 70.0).abs() < 0.001);
+        assert!((x(right) - 210.0).abs() < 0.001);
+        assert!((y(bottom) - 270.0).abs() < 0.001);
     }
 
     use super::*;

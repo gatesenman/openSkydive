@@ -10,6 +10,7 @@ const avatar = new URL("../icon.svg", import.meta.url).href;
 
 type Scene = {
   id: string; intent: string; rect: [number, number, number, number];
+  panel: [number, number, number, number];
   path: [[number, number], [number, number], [number, number]]; label_left: boolean;
 };
 
@@ -18,8 +19,10 @@ function Overlay() {
   useEffect(() => {
     document.documentElement.classList.add("overlay");
     const subscription = listen<Scene>("highlight", event => setScene(event.payload));
-    void subscription.then(() => invoke("companion_ready")).catch(console.error);
-    return () => { void subscription.then(unlisten => unlisten()); };
+    const movement = listen<Scene["panel"]>("outline-mask", event =>
+      setScene(previous => previous && { ...previous, panel: event.payload }));
+    void Promise.all([subscription, movement]).then(() => invoke("companion_ready")).catch(console.error);
+    return () => { for (const listener of [subscription, movement]) void listener.then(unlisten => unlisten()); };
   }, []);
   return scene ? <CompanionFlight key={scene.id} scene={scene} /> : null;
 }
@@ -52,6 +55,8 @@ function CompanionFlight({ scene }: { scene: Scene }) {
     };
   }, [scene.id]);
   const [left, top, width, height] = scene.rect.map(value => `${value * 100}%`);
+  const [panelLeft, panelTop, panelRight, panelBottom] = scene.panel.map(value => `${value * 100}%`);
+  const outlineMask = `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${panelLeft} ${panelTop}, ${panelRight} ${panelTop}, ${panelRight} ${panelBottom}, ${panelLeft} ${panelBottom}, ${panelLeft} ${panelTop}, 0 0)`;
   const [start, mid, end] = scene.path.map(point => point.map(value => `${value * 100}%`));
   const flight = {
     "--start-x": start[0], "--start-y": start[1],
@@ -59,7 +64,9 @@ function CompanionFlight({ scene }: { scene: Scene }) {
     "--end-x": end[0], "--end-y": end[1],
   } as CSSProperties;
   return <div className="scene">
-    <div className="outline" style={{ left, top, width, height }} />
+    <div style={{ position: "absolute", inset: 0, clipPath: outlineMask }}>
+      <div className="outline" style={{ left, top, width, height }} />
+    </div>
     <div className="scene-flight" style={flight} ref={cursor}>
       <MousePointer2 size={18} className="scene-pointer" aria-hidden />
       <div className="scene-buddy" data-left={scene.label_left}>
