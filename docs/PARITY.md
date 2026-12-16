@@ -67,7 +67,7 @@ exposed in the macOS app or that the Rust reference clients have GUI parity.
 | Anthropic Messages and Gemini streaming | Aligned | `ff/providers/{anthropic,gemini}.py` → `crates/brain/src/planner.rs`: mock-tested thin HTTP adapters. |
 | OpenRouter | Partial | `ff/providers/openrouter.py` → generic OpenAI-compatible endpoint can be configured, no native adapter settings or verification. |
 | Gemini Computer Use | Partial | `ff/providers/gemini_computer_use.py` → `crates/brain/src/planner.rs` sends selected-window screenshots only by opt-in and grounds click and replacement-text calls to uniquely matched accessibility elements. Model safety blocks stop the step; supported actions still require local confirmation. No other computer-use gestures or real cloud validation. |
-| ChatGPT subscription via restricted Codex CLI | Missing | `ff/providers/chatgpt.py`, `Core/ChatGPTPlan.swift`, `App/ChatGPTPlanOption.swift` → no read-only ephemeral subprocess, one-tool boundary, or login integration. |
+| ChatGPT subscription via restricted Codex CLI | Missing | `ff/providers/chatgpt.py`, `Core/ChatGPTPlan.swift`, `App/ChatGPTPlanOption.swift` → `scripts/codex-readonly-smoke.py` probes an isolated unauthenticated Codex app-server. No planner integration, one-tool model turn, or login integration. |
 | Fake/demo provider | Aligned | `ff/providers/fake.py`, `ff/live/fake.py` → local Demo planner and separate loopback Live test mocks. |
 | Live OpenAI Realtime and Gemini Live adapters | Partial | `ff/live/{openai,gemini,agent}.py` → `native/{live,brain_link}.rs`: persistent per task, single `propose_action` tool, local gate; no continuous conversation across tasks. Both transport directions covered by mocks. |
 | Qwen Omni realtime (experimental upstream) | Partial | `ff/live/qwen.py`, `ff/live/resolve.py` → experimental DashScope WebSocket transport in `native/live.rs`: Qwen-specific JPEG event, 16 kHz input, PCM playback, and gated tool calls. Verified with a mock, not a real DashScope account. |
@@ -147,9 +147,10 @@ The following gaps remain separate implementation work:
 - **Decisions and provider adapters:** the standalone Decisions/Jev CLI
   does not replace the bundled planner decision. Gemini Computer Use still lacks
   the rest of the gesture set and a provider-side acknowledgement path.
-  Codex was not available on the Windows test PATH; do not launch it until
-  a supported build can prove a read-only ephemeral thread with external
-  tools disabled, including preconfigured MCP servers.
+  Codex CLI 0.178.0 was installed from npm and its app-server reported a
+  read-only ephemeral thread and zero MCP servers using an isolated
+  configuration. A real account, a one-tool model turn and exclusion of tools
+  in a deployment with configured servers are still unverified.
 - **Live tools, MCP, and pointer lane:** the Live lookups use UIA observations
   only; speech and planner delegation are separate contracts still to add.
   MCP stdio inspection does not grant any action capability. Dexter needs an
