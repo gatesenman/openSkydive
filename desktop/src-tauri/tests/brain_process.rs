@@ -34,12 +34,16 @@ async fn live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
             .unwrap();
     }
 
-    fn call(openai: bool, id: &str, line: &str) -> Value {
+    fn tool(openai: bool, id: &str, name: &str, args: Value) -> Value {
         if openai {
-            json!({"type":"response.function_call_arguments.done","call_id":id,"name":"propose_action","arguments":json!({"line":line}).to_string()})
+            json!({"type":"response.function_call_arguments.done","call_id":id,"name":name,"arguments":args.to_string()})
         } else {
-            json!({"toolCall":{"functionCalls":[{"id":id,"name":"propose_action","args":{"line":line}}]}})
+            json!({"toolCall":{"functionCalls":[{"id":id,"name":name,"args":args}]}})
         }
+    }
+
+    fn call(openai: bool, id: &str, line: &str) -> Value {
+        tool(openai, id, "propose_action", json!({"line":line}))
     }
 
     for (provider, openai) in [
@@ -103,6 +107,24 @@ async fn live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
                     assert_eq!(mic["realtimeInput"]["audio"]["mimeType"], "audio/pcm;rate=24000");
                     assert_eq!(mic["realtimeInput"]["audio"]["data"], "AQIDBA==");
                     send(&mut socket, json!({"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"BQYHCA=="}}]}}})).await;
+                }
+                for (name, args) in [("find", json!({"label":"Send message"})), ("check", json!({"element":"field"}))] {
+                    send(&mut socket, tool(openai, name, name, args)).await;
+                    let reply = read(&mut socket).await;
+                    let result = if openai {
+                        assert_eq!(reply["item"]["call_id"], name);
+                        assert_eq!(read(&mut socket).await["type"], "response.create");
+                        serde_json::from_str(reply["item"]["output"].as_str().unwrap()).unwrap()
+                    } else {
+                        let output = &reply["toolResponse"]["functionResponses"][0];
+                        assert_eq!(output["name"], name);
+                        output["response"].clone()
+                    };
+                    if name == "find" {
+                        assert_eq!(result["matches"][0]["id"], "field");
+                    } else {
+                        assert_eq!(result["enabled"], true);
+                    }
                 }
                 send(
                     &mut socket,

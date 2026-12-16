@@ -204,9 +204,10 @@ try {
         }
         $null = Wait-For 'Qwen mock received the JPEG and gate receipt' {
             (Select-String -LiteralPath $log -Pattern 'Qwen JPEG received' -Quiet) -and
+                (Select-String -LiteralPath $log -Pattern 'Qwen accessibility lookup verified' -Quiet) -and
                 (Select-String -LiteralPath $log -Pattern 'Qwen gate receipt verified' -Quiet)
         }
-        Write-Host 'Qwen Omni: desktop streamed a JPEG and verified a gated mock action in Notepad'
+        Write-Host 'Qwen Omni: desktop streamed a JPEG, resolved a Live accessibility lookup, and verified a gated mock action in Notepad'
         return
     }
     if ($Responses) {

@@ -9,7 +9,7 @@ behavior differs or the reference ships it on a surface we don't cover.
 **Missing** means no corresponding feature was found. Freefall experimental
 and roadmap items are identified as such.
 
-Current matrix: 19 aligned, 47 partial, 5 missing.
+Current matrix: 19 aligned, 48 partial, 4 missing.
 
 Reference paths under `src/freefall/` below are abbreviated as `ff/`;
 `Core`, `Client`, and `App` denote the corresponding Swift modules under
@@ -71,7 +71,7 @@ exposed in the macOS app or that the Rust reference clients have GUI parity.
 | Fake/demo provider | Aligned | `ff/providers/fake.py`, `ff/live/fake.py` → local Demo planner and separate loopback Live test mocks. |
 | Live OpenAI Realtime and Gemini Live adapters | Partial | `ff/live/{openai,gemini,agent}.py` → `native/{live,brain_link}.rs`: persistent per task, single `propose_action` tool, local gate; no continuous conversation across tasks. Both transport directions covered by mocks. |
 | Qwen Omni realtime (experimental upstream) | Partial | `ff/live/qwen.py`, `ff/live/resolve.py` → experimental DashScope WebSocket transport in `native/live.rs`: Qwen-specific JPEG event, 16 kHz input, PCM playback, and gated tool calls. Verified with a mock, not a real DashScope account. |
-| Live `find`, `check`, `say`, `task` | Missing | `ff/live/agent.py` → only an action tool with current UIA context, no accessibility-first search with visual fallback, explicit decision query, speech bubble tool or regular-planner delegation. |
+| Live `find`, `check`, `say`, `task` | Partial | `ff/live/agent.py` → `native/live.rs` supplies read-only label lookup and enabled-state checks scoped to the current UIA snapshot. No visual fallback, semantic decision query, speech bubble tool, or regular-planner delegation. |
 | MCP stdio/HTTP and observe/run/status/tasks/act/decide/point/stop/set mode tools | Partial | `ff/mcp/`, `README.md` → `openskydive mcp --stdio --window ID` exposes only a read-only fixed-window accessibility observation. No HTTP, outbound MCP client, screenshots, or task and input tools. |
 | Dexter pointer lane | Missing | `ff/point/{dexter,gestures,wire}.py`, `ff/cli.py` → local companion overlay is not a specialized pointer/grounding service. |
 

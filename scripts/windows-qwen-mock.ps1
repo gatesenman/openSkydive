@@ -39,7 +39,13 @@ try {
             }
             'conversation.item.create' {
                 if ($event.item.type -eq 'function_call_output') {
-                    if (($event.item.output | ConvertFrom-Json).status -eq 'verified') {
+                    $result = $event.item.output | ConvertFrom-Json
+                    if ($event.item.call_id -eq 'find-edit') {
+                        if (-not ($result.matches | Where-Object { $_.id -eq $edit.id })) {
+                            throw 'Live find did not return the editor'
+                        }
+                        Write-Output 'Qwen accessibility lookup verified'
+                    } elseif ($result.status -eq 'verified') {
                         Write-Output 'Qwen gate receipt verified'
                     }
                 } elseif ($event.item.content[0].type -eq 'input_text') {
@@ -50,7 +56,14 @@ try {
                 $step++
                 if ($step -eq 1) {
                     $edit = $observation.untrusted_elements | Where-Object { $_.editable } | Select-Object -First 1
-                    if (-not $edit) { throw 'No editor in the selected target' }
+                    if (-not ($edit -and $edit.label)) { throw 'No labeled editor in the selected target' }
+                    Send-Event @{
+                        type='response.function_call_arguments.done'; name='find'; call_id='find-edit'
+                        arguments=(@{label=$edit.label} | ConvertTo-Json -Compress)
+                    }
+                    continue
+                }
+                if ($step -eq 2) {
                     $line = 'TYPE_TEXT ' + (@{element=$edit.id; text='Qwen verified'; intent='Write Qwen verified'} | ConvertTo-Json -Compress)
                 } else {
                     $line = 'DONE {"intent":"Qwen mock complete"}'
