@@ -3,6 +3,63 @@ use skydive_brain::{Planner, Receipt};
 use skydive_protocol::{Action, Element, Mode, Observation, Rect, Request, Status};
 
 #[cfg(windows)]
+#[tokio::test]
+async fn live_replans_typed_task_after_mock_is_killed() {
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::{Value, json};
+    use std::{sync::Arc, time::Duration};
+    use tokio::{net::TcpListener, sync::oneshot, time::timeout};
+    use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+    timeout(Duration::from_secs(12), async {
+        let listener = Arc::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
+        let endpoint = format!("ws://{}/mock", listener.local_addr().unwrap());
+        let (received, planning) = oneshot::channel();
+        let first_listener = listener.clone();
+        let first = tokio::spawn(async move {
+            let (tcp, _) = first_listener.accept().await.unwrap();
+            let mut ws = accept_async(tcp).await.unwrap();
+            assert!(ws.next().await.unwrap().unwrap().into_text().unwrap().contains("session.update"));
+            ws.send(Message::Text(r#"{"type":"session.updated"}"#.into())).await.unwrap();
+            let context = ws.next().await.unwrap().unwrap().into_text().unwrap();
+            assert!(context.contains("type and select hello"));
+            let _ = ws.next().await.unwrap().unwrap();
+            received.send(()).unwrap();
+            std::future::pending::<()>().await;
+            drop(ws);
+        });
+        let second = tokio::spawn(async move {
+            planning.await.unwrap();
+            first.abort();
+            assert!(first.await.unwrap_err().is_cancelled());
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = accept_async(tcp).await.unwrap();
+            let _ = ws.next().await.unwrap().unwrap();
+            ws.send(Message::Text(r#"{"type":"session.updated"}"#.into())).await.unwrap();
+            let msg = ws.next().await.unwrap().unwrap().into_text().unwrap();
+            let json: Value = serde_json::from_str(&msg).unwrap();
+            let context = json["item"]["content"][0]["text"].as_str().unwrap();
+            assert!(context.contains("type and select hello") && context.contains("previous verified step"));
+            let _ = ws.next().await.unwrap().unwrap();
+            let command = json!({
+                "type":"response.function_call_arguments.done","call_id":"after-reconnect","name":"propose_action",
+                "arguments":json!({"line":"DONE {\"intent\":\"Mock reconnected\"}\n"}).to_string(),
+            });
+            ws.send(Message::Text(command.to_string().into())).await.unwrap();
+        });
+        let client = BrainClient::spawn_from(env!("CARGO_BIN_EXE_openskydive-brain").as_ref(), Settings {
+            provider: Provider::OpenAiRealtime, endpoint, model: "mock".into(), share_image: false, show_image: false,
+        }).await.unwrap();
+        let (request, observation) = fixture();
+        let candidate = client.next(&request, &observation, &[Receipt {
+            intent: "previous verified step".into(), status: Status::Verified,
+        }]).await.unwrap();
+        assert_eq!(candidate, Action::Done { intent: "Mock reconnected".into() });
+        second.await.unwrap();
+    }).await.unwrap();
+}
+
+#[cfg(windows)]
 #[tokio::test(flavor = "current_thread")]
 async fn live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
     use futures_util::{SinkExt, StreamExt};

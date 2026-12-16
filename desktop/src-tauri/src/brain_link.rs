@@ -1,5 +1,5 @@
 use crate::Settings;
-use crate::live::Live;
+use crate::live::{Live, LiveDisconnected};
 use crate::speech::{MAX_CAPTURE_BYTES, MAX_VOICE_BYTES, RequestDecision, Speech};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
@@ -14,7 +14,7 @@ use skydive_protocol::{
 use std::{
     io::{BufRead, Write},
     net::Ipv4Addr,
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{
         Arc,
@@ -60,7 +60,7 @@ struct Bootstrap {
     listen_first: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum ClientEvent {
     Hello {
@@ -115,7 +115,7 @@ enum BrainEvent {
     },
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct WireReceipt {
     intent: String,
     status: Status,
@@ -125,8 +125,7 @@ pub struct BrainClient {
     wire: Option<Mutex<ClientWire>>,
     live: Option<LiveClient>,
     screen: watch::Sender<Option<String>>,
-    _stdin: ChildStdin,
-    _child: Child,
+    restart: Option<(PathBuf, Settings)>,
 }
 
 #[derive(Clone)]
@@ -166,6 +165,8 @@ struct ClientWire {
     clock: Instant,
     last_screen: Option<(u32, String)>,
     audio_sequence: u32,
+    _stdin: ChildStdin,
+    _child: Child,
 }
 
 impl BrainClient {
@@ -187,6 +188,44 @@ impl BrainClient {
     }
 
     async fn spawn_config(exe: &Path, settings: Settings, listen_first: bool) -> Result<Self> {
+        let client_wire = ClientWire::connect(exe, settings.clone(), listen_first).await?;
+        let (screen, camera) = watch::channel(None);
+        let mut restart = None;
+        let (wire, live) = if settings.provider.is_live() {
+            let (commands, input) = mpsc::channel(16);
+            let (events, _) = broadcast::channel(16);
+            let (stop, stopped) = watch::channel(None);
+            let driver = tokio::spawn(drive_live(
+                client_wire,
+                camera,
+                input,
+                events.clone(),
+                stopped,
+            ));
+            (
+                None,
+                Some(LiveClient {
+                    commands,
+                    events,
+                    stop,
+                    driver,
+                }),
+            )
+        } else {
+            restart = Some((exe.to_path_buf(), settings));
+            (Some(Mutex::new(client_wire)), None)
+        };
+        Ok(Self {
+            wire,
+            live,
+            screen,
+            restart,
+        })
+    }
+}
+
+impl ClientWire {
+    async fn connect(exe: &Path, settings: Settings, listen_first: bool) -> Result<Self> {
         timeout(STARTUP, Self::start(exe, settings, listen_first))
             .await
             .context("The planning process did not start in time")?
@@ -248,45 +287,18 @@ impl BrainClient {
             version == VERSION && nonce == bootstrap.brain_nonce,
             "Brain handshake mismatch"
         );
-        let client_wire = ClientWire {
+        Ok(Self {
             socket: wire,
             clock: Instant::now(),
             last_screen: None,
             audio_sequence: 0,
-        };
-        let (screen, camera) = watch::channel(None);
-        let (wire, live) = if bootstrap.settings.provider.is_live() {
-            let (commands, input) = mpsc::channel(16);
-            let (events, _) = broadcast::channel(16);
-            let (stop, stopped) = watch::channel(None);
-            let driver = tokio::spawn(drive_live(
-                client_wire,
-                camera,
-                input,
-                events.clone(),
-                stopped,
-            ));
-            (
-                None,
-                Some(LiveClient {
-                    commands,
-                    events,
-                    stop,
-                    driver,
-                }),
-            )
-        } else {
-            (Some(Mutex::new(client_wire)), None)
-        };
-        Ok(Self {
-            wire,
-            live,
-            screen,
             _stdin: stdin,
             _child: child,
         })
     }
+}
 
+impl BrainClient {
     pub async fn offer_live_screen(&self, jpeg: String) -> Result<()> {
         ensure!(self.live.is_some(), "No Live session");
         self.screen.send(Some(jpeg)).context("Live session ended")?;
@@ -424,7 +436,7 @@ impl Planner for BrainClient {
         observation: &Observation,
         history: &[Receipt],
     ) -> Result<Candidate> {
-        let mut event = ClientEvent::Observe {
+        let event = ClientEvent::Observe {
             request: request.clone(),
             observation: observation.clone(),
             screen_sequence: None,
@@ -445,8 +457,14 @@ impl Planner for BrainClient {
             rx.await.context("Live session ended")??
         } else {
             let mut wire = self.standard()?.lock().await;
-            wire.observe(&mut event).await?;
-            receive(&mut wire.socket).await?
+            let first = wire.plan_exchange(event.clone()).await;
+            if first.as_ref().is_err_and(connection_lost) {
+                let (exe, settings) = self.restart.as_ref().context("Brain cannot restart")?;
+                *wire = ClientWire::connect(exe, settings.clone(), false).await?;
+                wire.plan_exchange(event).await?
+            } else {
+                first?
+            }
         };
         match reply {
             BrainEvent::Command { line, decision } => Ok(Candidate {
@@ -524,6 +542,11 @@ async fn drive_live(
 }
 
 impl ClientWire {
+    async fn plan_exchange(&mut self, mut event: ClientEvent) -> Result<BrainEvent> {
+        self.observe(&mut event).await?;
+        receive(&mut self.socket).await
+    }
+
     async fn observe(&mut self, event: &mut ClientEvent) -> Result<()> {
         let ClientEvent::Observe {
             observation,
@@ -674,12 +697,12 @@ async fn serve_session(
     let (outgoing, mut media) = mpsc::channel(16);
     let (notices, mut notice) = mpsc::channel(4);
     let (interrupt, mut interrupted) = watch::channel(false);
-    let live = if bootstrap.settings.provider.is_live() {
+    let mut live = if bootstrap.settings.provider.is_live() {
         match Live::connect(
             &bootstrap.settings,
-            outgoing,
-            interrupt,
-            notices,
+            outgoing.clone(),
+            interrupt.clone(),
+            notices.clone(),
             bootstrap.listen_first,
         )
         .await
@@ -700,6 +723,7 @@ async fn serve_session(
     let mut audio_in = None;
     let mut observed = false;
     let mut audio_out = 0;
+    let mut can_reconnect = !bootstrap.listen_first;
     let clock = Instant::now();
     loop {
         let event = tokio::select! {
@@ -730,7 +754,12 @@ async fn serve_session(
                 let frame = Frame::decode(&data)?;
                 match frame.kind {
                     Kind::ScreenJpeg if allow_screen => {
-                        update_screen(&mut screen, frame, live.as_ref()).await?
+                        let result = update_screen(&mut screen, frame, live.as_ref()).await;
+                        if let Err(error) = result {
+                            if !error.is::<LiveDisconnected>() {
+                                return Err(error);
+                            }
+                        }
                     }
                     Kind::AudioIn if live.is_some() => {
                         audio_in = Some(media_order(frame, audio_in)?);
@@ -854,44 +883,96 @@ async fn serve_session(
             })
             .collect();
         observed = true;
-        let candidate = if let Some(live) = &live {
-            let plan = live.candidate(&request, &observation, &history);
-            tokio::pin!(plan);
+        let candidate = if live.is_some() {
             loop {
-                tokio::select! {
-                    biased;
-                    Ok(_) = interrupted.wait_for(|value| *value) => {
-                        send(&mut wire, &BrainEvent::Interrupted).await?;
-                        return Ok(());
-                    }
-                    event = async {
+                let result = {
+                    let provider = live.as_ref().expect("Live provider");
+                    let plan = provider.candidate(&request, &observation, &history);
+                    tokio::pin!(plan);
+                    loop {
                         tokio::select! {
-                            Some(payload) = media.recv() => LiveIo::Audio(payload),
-                            Some(text) = notice.recv() => LiveIo::Notice(text),
-                            candidate = &mut plan => LiveIo::Candidate(candidate),
-                            frame = receive_message(&mut wire) => LiveIo::Frame(frame),
-                        }
-                    } => match event {
-                        LiveIo::Audio(payload) => send_live_audio(&mut wire, &payload, &mut audio_out, clock).await?,
-                        LiveIo::Notice(text) => send(&mut wire, &BrainEvent::LiveNotice { text }).await?,
-                        LiveIo::Candidate(candidate) => break candidate,
-                        LiveIo::Frame(frame) => match frame? {
-                            Some(Message::Binary(bytes)) => {
-                                let frame = Frame::decode(&bytes)?;
-                                match frame.kind {
-                                    Kind::ScreenJpeg if allow_screen => update_screen(&mut screen, frame, Some(live)).await?,
-                                    Kind::AudioIn => {
-                                        audio_in = Some(media_order(frame, audio_in)?);
-                                        live.audio(frame.payload).await?;
-                                    }
-                                    _ => bail!("Unexpected media during a Live action"),
-                                }
+                            biased;
+                            Ok(_) = interrupted.wait_for(|value| *value) => {
+                                send(&mut wire, &BrainEvent::Interrupted).await?;
+                                return Ok(());
                             }
-                            None => return Ok(()),
-                            _ => bail!("Unexpected control during a Live action"),
+                            event = async {
+                                tokio::select! {
+                                    Some(payload) = media.recv() => LiveIo::Audio(payload),
+                                    Some(text) = notice.recv() => LiveIo::Notice(text),
+                                    candidate = &mut plan => LiveIo::Candidate(candidate),
+                                    frame = receive_message(&mut wire) => LiveIo::Frame(frame),
+                                }
+                            } => match event {
+                                LiveIo::Audio(payload) => send_live_audio(&mut wire, &payload, &mut audio_out, clock).await?,
+                                LiveIo::Notice(text) => send(&mut wire, &BrainEvent::LiveNotice { text }).await?,
+                                LiveIo::Candidate(candidate) => break candidate,
+                                LiveIo::Frame(frame) => match frame? {
+                                    Some(Message::Binary(bytes)) => {
+                                        let frame = Frame::decode(&bytes)?;
+                                        match frame.kind {
+                                            Kind::ScreenJpeg if allow_screen => {
+                                                if let Err(error) = update_screen(&mut screen, frame, Some(provider)).await {
+                                                    break Err(error);
+                                                }
+                                            }
+                                            Kind::AudioIn => {
+                                                audio_in = Some(media_order(frame, audio_in)?);
+                                                if let Err(error) = provider.audio(frame.payload).await { break Err(error); }
+                                            }
+                                            _ => bail!("Unexpected media during a Live action"),
+                                        }
+                                    }
+                                    None => return Ok(()),
+                                    _ => bail!("Unexpected control during a Live action"),
+                                },
+                            },
+                        }
+                    }
+                };
+                if result
+                    .as_ref()
+                    .is_err_and(|error| error.is::<LiveDisconnected>())
+                {
+                    if !can_reconnect || audio_in.is_some() || *interrupted.borrow() {
+                        break Err(anyhow::anyhow!(
+                            "Live connection dropped. Restart Live and repeat any spoken instruction."
+                        ));
+                    }
+                    can_reconnect = false;
+                    drop(live.take());
+                    while media.try_recv().is_ok() {}
+                    while notice.try_recv().is_ok() {}
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    let replacement = match Live::connect(
+                        &bootstrap.settings,
+                        outgoing.clone(),
+                        interrupt.clone(),
+                        notices.clone(),
+                        false,
+                    )
+                    .await
+                    {
+                        Ok(replacement) => replacement,
+                        Err(error) => break Err(error),
+                    };
+                    if let Some(frame) = &screen {
+                        if let Err(error) = replacement.screen(&frame.jpeg).await {
+                            break Err(error);
+                        }
+                    }
+                    live = Some(replacement);
+                    send(
+                        &mut wire,
+                        &BrainEvent::LiveNotice {
+                            text: "Live reconnected. Replanning from the current observation."
+                                .into(),
                         },
-                    },
+                    )
+                    .await?;
+                    continue;
                 }
+                break result;
             }
         } else {
             planner
@@ -947,10 +1028,11 @@ async fn update_screen(
     live: Option<&Live>,
 ) -> Result<()> {
     let updated = ScreenFrame::receive(frame, screen.as_ref())?;
-    if let Some(live) = live {
-        live.screen(&updated.jpeg).await?;
-    }
     *screen = Some(updated);
+    if let Some(live) = live {
+        live.screen(&screen.as_ref().expect("updated frame").jpeg)
+            .await?;
+    }
     Ok(())
 }
 
@@ -1024,8 +1106,50 @@ async fn receive<S: AsyncRead + AsyncWrite + Unpin, T: DeserializeOwned>(
 ) -> Result<T> {
     match receive_message(wire).await? {
         Some(Message::Text(data)) => Ok(serde_json::from_str(data.as_str())?),
-        None => bail!("Brain connection closed"),
+        None => Err(ConnectionClosed.into()),
         _ => bail!("Unexpected brain message frame"),
+    }
+}
+
+#[derive(Debug)]
+struct ConnectionClosed;
+
+impl std::fmt::Display for ConnectionClosed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Brain connection closed")
+    }
+}
+
+impl std::error::Error for ConnectionClosed {}
+
+fn connection_lost(error: &anyhow::Error) -> bool {
+    use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
+    error.is::<ConnectionClosed>()
+        || matches!(
+            error.downcast_ref::<Error>(),
+            Some(
+                Error::ConnectionClosed
+                    | Error::AlreadyClosed
+                    | Error::Io(_)
+                    | Error::Protocol(ProtocolError::ResetWithoutClosingHandshake)
+            )
+        )
+}
+
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+    use tokio_tungstenite::tungstenite::{Error, error::ProtocolError};
+
+    #[test]
+    fn only_transport_disconnects_trigger_a_planning_restart() {
+        assert!(connection_lost(&ConnectionClosed.into()));
+        assert!(connection_lost(
+            &Error::Protocol(ProtocolError::ResetWithoutClosingHandshake).into()
+        ));
+        assert!(!connection_lost(&anyhow::anyhow!(
+            "Provider refused the request"
+        )));
     }
 }
 
