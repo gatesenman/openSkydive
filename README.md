@@ -33,7 +33,7 @@ openSkydive 受 [Freefall](docs/PARITY.md) 启发，是独立的 Rust/Tauri 开�
 | 平台 | 安装方式 |
 | --- | --- |
 | Windows | 运行 NSIS `*-setup.exe` 或双击 `.msi`（二选一，需要 WebView2）。 |
-| macOS | 打开 `.dmg`，将应用拖入 Applications。 |
+| macOS | 需要 macOS 10.15 或更新版本。打开 `.dmg`，将应用拖入 Applications。 |
 | Linux | Debian/Ubuntu 可用 `sudo apt install ./包名.deb`；AppImage 可执行 `chmod +x ./包名.AppImage` 后运行。 |
 
 安装包未签名，Windows 或 macOS 可能显示系统警告。请从项目发布页下载并核对来源，不要关闭系统防护。

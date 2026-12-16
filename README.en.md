@@ -22,7 +22,8 @@ observation and Drive currently work only on Windows.
 
 Download the package for your platform from [Releases](https://github.com/gatesenman/openSkydive/releases):
 Windows NSIS (`.exe`) or MSI, macOS DMG, or Linux DEB or AppImage, once
-published. Tagged builds produce unsigned installers in a draft for review.
+published. The DMG requires macOS 10.15 or later. Tagged builds produce unsigned
+installers in a draft for review.
 macOS and Linux bundles do not imply native observation support. See the
 [screenshot gallery](README.md#截图演示) and [v0.1.1 release notes](docs/RELEASE_NOTES_v0.1.1.md).
 
