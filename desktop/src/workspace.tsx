@@ -252,7 +252,7 @@ export function Workspace() {
           </div>
           <div className="composer-hint"><span>{mode === "background" ? "Accessibility only. Every action asks first." : mode === "drive" ? "Risky actions ask first." : "Preview only. No input."}</span><button type="button" onClick={() => void stop()} title="Stop or clear the highlight · Ctrl+Shift+Backspace on Windows"><kbd>Esc</kbd> ×2 to stop</button></div>
         </footer>
-        {settingsOpen && <SettingsDialog settings={settings} setSettings={setSettings} theme={theme} setTheme={setTheme} close={() => setSettingsOpen(false)} />}
+        {settingsOpen && <SettingsDialog settings={settings} setSettings={setSettings} theme={theme} setTheme={setTheme} target={target} close={() => setSettingsOpen(false)} />}
       </>}
     </div>
   );

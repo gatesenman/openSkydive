@@ -571,6 +571,12 @@ fn fixture_pcm(wav: &[u8]) -> Result<&[u8]> {
     Ok(pcm)
 }
 
+pub(crate) fn microphone_available() -> bool {
+    cpal::default_host()
+        .default_input_device()
+        .is_some_and(|device| device.default_input_config().is_ok())
+}
+
 fn microphone(
     output: mpsc::Sender<Vec<u8>>,
     failed: Arc<AtomicBool>,

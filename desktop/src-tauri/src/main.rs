@@ -838,6 +838,34 @@ async fn reobserve(window: WebviewWindow, target: String) -> Result<usize, Strin
     .map_err(error)
 }
 
+#[tauri::command]
+async fn check_microphone(window: WebviewWindow) -> Result<bool, String> {
+    require_main(&window)?;
+    let (report, result) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("microphone-readiness".into())
+        .spawn(move || {
+            let _ = report.send(voice::microphone_available());
+        })
+        .map_err(error)?;
+    result.await.map_err(error)
+}
+
+#[tauri::command]
+fn open_microphone_privacy(window: WebviewWindow) -> Result<(), String> {
+    require_main(&window)?;
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg("ms-settings:privacy-microphone")
+            .spawn()
+            .map_err(error)?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    Err("Open microphone permissions in your system settings.".into())
+}
+
 #[cfg(windows)]
 fn watch_shortcuts(app: AppHandle) {
     use std::time::Duration;
@@ -923,6 +951,8 @@ fn main() {
             voice::speak_reply,
             reject,
             reobserve,
+            check_microphone,
+            open_microphone_privacy,
             start_watching,
             next_watching_frame,
             stop_watching

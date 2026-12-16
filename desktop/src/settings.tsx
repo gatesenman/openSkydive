@@ -3,14 +3,17 @@ import { Bot, LockKeyhole, Moon, Settings2, Shield, Sun, X } from "lucide-react"
 import { useEffect, useRef, useState } from "react";
 import { defaults, isLive, providers, type Provider, type Settings, type Theme } from "./workspace-state";
 
-export function SettingsDialog({ settings, setSettings, theme, setTheme, close }: {
+export function SettingsDialog({ settings, setSettings, theme, setTheme, target, close }: {
   settings: Settings; setSettings: (settings: Settings) => void;
-  theme: Theme; setTheme: (theme: Theme) => void; close: () => void;
+  theme: Theme; setTheme: (theme: Theme) => void; target: string; close: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [secret, setSecret] = useState("");
   const [notice, setNotice] = useState("");
   const [saving, setSaving] = useState(false);
+  const [readiness, setReadiness] = useState<{ desktop: string; microphone: string }>();
+  const [checking, setChecking] = useState(false);
+  const [remediation, setRemediation] = useState("");
 
   useEffect(() => { dialog.current?.showModal(); }, []);
 
@@ -24,6 +27,25 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, close }
     finally { setSaving(false); }
   }
 
+  async function checkReadiness() {
+    setChecking(true);
+    const [desktop, microphone] = await Promise.allSettled([
+      target ? invoke<number>("reobserve", { target }) : Promise.resolve(null),
+      invoke<boolean>("check_microphone"),
+    ]);
+    setReadiness({
+      desktop: desktop.status === "rejected"
+        ? "Desktop access unavailable. Open or restore the target, refresh windows, and select it again. Choose a non-elevated app on Windows."
+        : desktop.value === null
+          ? "Select a window to check accessibility."
+          : `Desktop access ready: ${desktop.value} accessible elements found.`,
+      microphone: microphone.status === "fulfilled" && microphone.value
+        ? "Default microphone found. Capture permission is checked when you start listening."
+        : "No usable default microphone found. Connect one and check system microphone permissions.",
+    });
+    setChecking(false);
+  }
+
   return (
     <dialog ref={dialog} className="settings-dialog" aria-labelledby="settings-title" onCancel={event => { event.preventDefault(); close(); }}
       onClick={event => { if (event.target === event.currentTarget) close(); }}>
@@ -34,6 +56,19 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, close }
           <button type="button" className="icon-button" aria-label="Close settings" onClick={close}><X size={19} /></button>
         </header>
         <div className="settings-body">
+          <section className="settings-section">
+            <h3>Setup and permissions</h3>
+            <p>Start with Offline demo, select a window, and try Guide or Dry-run before enabling actions. Voice and provider sharing are optional.</p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className="button secondary" disabled={checking} onClick={() => void checkReadiness()}>Check readiness</button>
+              <button type="button" className="button secondary" onClick={() => {
+                setRemediation("");
+                void invoke("open_microphone_privacy").catch(error => setRemediation(String(error)));
+              }}>Microphone permissions</button>
+            </div>
+            {readiness && <div role="status"><p>{readiness.desktop}</p><p>{readiness.microphone}</p></div>}
+            {remediation && <p role="status">{remediation}</p>}
+          </section>
           <section className="settings-section">
             <h3><Sun size={17} /> Appearance</h3>
             <div className="theme-options" role="group" aria-label="Theme">
@@ -80,8 +115,14 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, close }
               <label className="switch-row"><span><strong>Share screenshots with the provider</strong><small>{isLive(settings.provider) ? "Continuously send changed images of the selected window during a Live task." : "Separately allow the provider to receive an image of the selected window."}</small></span>
                 <input type="checkbox" checked={settings.share_image} onChange={event => setSettings({ ...settings, share_image: event.target.checked })} />
               </label>
-              <p>Cloud planners receive your request and the selected window’s accessibility labels and values.</p>
             </>}
+            <h4>What leaves this device</h4>
+            <p>{settings.provider === "demo"
+              ? "Offline demo does not send requests, window data, or audio to a model provider."
+              : "The configured provider receives your requests, selected-window accessibility labels and values, and prior step results. It receives window images only when you enable screenshot sharing."}</p>
+            {settings.provider === "open_ai" && <p>Holding the mic sends audio for transcription. If you choose provider speech, reply text is sent for synthesis.</p>}
+            {isLive(settings.provider) && <p>Unmuting the mic during a Live task streams audio to the configured provider. Local preview and local speech do not send images or audio.</p>}
+            <p>API keys are stored in the OS keychain and used to authenticate requests to the configured endpoint.</p>
           </section>
           <section className="settings-section">
             <h3>Voice</h3>

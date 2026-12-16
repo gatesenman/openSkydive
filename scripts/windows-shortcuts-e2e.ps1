@@ -136,7 +136,8 @@ try {
     }
 
     Press 'Settings'
-    Pick 'Provider' 'OpenAI-compatible'
+    if ($Responses) { Pick 'Provider' 'OpenAI Responses' }
+    else { Pick 'Provider' 'OpenAI-compatible' }
     Fill 'Model name' 'fixture'
     Fill 'Base URL (optional)' 'http://127.0.0.1:8777/v1'
     Press 'Done'
@@ -154,14 +155,28 @@ try {
     if ([ShortcutWindow]::ReadEditor($editorControl) -ne 'Disposable shortcut test document') { throw 'Wrong scratch document selected' }
     if ($Responses) {
         Press 'Settings'
-        Pick 'Provider' 'OpenAI Responses'
-        Fill 'Model name' 'fixture'
-        Fill 'Base URL (optional)' 'http://127.0.0.1:8777/v1'
+        Press 'Check readiness'
+        $null = Wait-For 'local accessibility and microphone checks in Settings' {
+            $names = $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
+                ForEach-Object { $_.Current.Name }
+            ($names -match 'Desktop access ready: [1-9][0-9]* accessible elements found') -and
+                ($names -match 'Default microphone found|No usable default microphone found')
+        }
+        $null = Wait-For 'provider data disclosure in Settings' { Named $window 'What leaves this device' }
+        Write-Host 'Setup: verified selected-window accessibility, microphone status and data disclosure in desktop Settings'
         Press 'Done'
+        $null = Wait-For 'Setup dialog closed' { -not (Named $window 'Check readiness') }
         Fill 'Message' 'type Responses verified'
         Press 'Send message'
-        $null = Wait-For 'Responses action updated scratch document' {
-            [ShortcutWindow]::ReadEditor($editorControl) -eq 'Responses verified'
+        try {
+            $null = Wait-For 'Responses action updated scratch document' {
+                [ShortcutWindow]::ReadEditor($editorControl) -eq 'Responses verified'
+            }
+        } catch {
+            $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
+                ForEach-Object { $_.Current.Name } | Where-Object { $_ } | ForEach-Object { Write-Host "Panel: $_" }
+            Get-Content -LiteralPath $errLog | ForEach-Object { Write-Host "Mock: $_" }
+            throw
         }
         $null = Wait-For 'Responses mock received the provider request' {
             Select-String -LiteralPath $errLog -Pattern 'Mock Responses planner: type_text' -Quiet

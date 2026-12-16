@@ -9,7 +9,7 @@ behavior differs or the reference ships it on a surface we don't cover.
 **Missing** means no corresponding feature was found. Freefall experimental
 and roadmap items are identified as such.
 
-Current matrix: 19 aligned, 41 partial, 11 missing.
+Current matrix: 19 aligned, 42 partial, 10 missing.
 
 Reference paths under `src/freefall/` below are abbreviated as `ff/`;
 `Core`, `Client`, and `App` denote the corresponding Swift modules under
@@ -38,11 +38,11 @@ exposed in the macOS app or that the Rust reference clients have GUI parity.
 | Companion state machine, pointer follow, audio rings, trail, pause/error/done animation | Partial | `Client/UI/{BuddyModel,BuddyViews}.swift` → status dot, task cards and Mini status; not the complete reference states/animations. |
 | Draw, circle, arrow, clear / inspect detail | Missing | `Core/Commands.swift`, `Client/UI/Overlay.swift`, `ff/commands.py` → basic rectangular highlight only; no separate ink or inspect commands. |
 | Task book, activation, notes, history | Partial | `ff/tasks/`, `App/{HistoryView,AppState}.swift` → current run and temporary chat turns in `desktop/src/workspace.tsx`; no managed task book, notes, or history view. |
-| Onboarding wizard and permission remediation | Missing | `App/OnboardingView.swift`, `Client/PermissionAdvance.swift` → settings and errors, no walkthrough, readiness diagnostics or OS settings deep links. |
+| Onboarding wizard and permission remediation | Partial | `App/OnboardingView.swift`, `Client/PermissionAdvance.swift` → Settings has a recommended first-run flow, a local selected-window accessibility probe, default microphone diagnostics, and a Windows microphone privacy link. No multi-step wizard, actual microphone permission probe, or other platforms' remediation links. |
 | App share and curated screenshots | Missing | `App/{ShareView,Shots}.swift` → troubleshooting evidence scripts only. |
 | Local credential storage | Aligned | `Client/{KeychainWrite,KeychainDraft,BrainProcess}.swift` → `native/{lib,main}.rs`: OS keychain via Rust keyring, no key in control wire; child looks it up. |
 | Config / provider selection | Partial | `ff/config.py`, `App/SettingsView.swift` → `desktop/src/{workspace-state,settings}.tsx`: local preferences and provider endpoint/model controls, no equivalent TOML + environment precedence or independent planner/decider/STT/Live defaults. |
-| Privacy disclosure and no hidden telemetry | Partial | `ff/{privacy,telemetry}.py`, `Core/Disclosure.swift`, `docs/what-leaves-your-computer/index.html` → `README.md`, `docs/DESIGN.md`, `desktop/src/settings.tsx`: selected context, screenshot and mic controls; no per-provider disclosure screen or equivalent outbound matrix in UI. |
+| Privacy disclosure and no hidden telemetry | Partial | `ff/{privacy,telemetry}.py`, `Core/Disclosure.swift`, `docs/what-leaves-your-computer/index.html` → `desktop/src/settings.tsx` distinguishes local demo, cloud planner, PTT/synthesis and Live outbound data; selected-window screenshots remain separately opt-in. No exhaustive per-provider outbound or retention matrix. |
 
 ## Brain, protocol, providers, and tools
 
@@ -133,6 +133,27 @@ exposed in the macOS app or that the Rust reference clients have GUI parity.
 | Install/build, local stable signing, permissions and CI | Partial | `Makefile`, `scripts/install.sh`, `app/scripts/`, `.github/workflows/` → source build only (`desktop/src-tauri/tauri.conf.json` disables bundle); no equivalent installer or signing flow. Signed/notarized downloads are also on the reference's roadmap. |
 
 ## Production priorities
+
+The following missing rows remain separate implementation work:
+
+- **Whole-display capture and app sharing:** the Windows capture backend
+  only accepts one window; add an opt-in display source and fail-closed,
+  physical-pixel exclusions before enabling provider frames. Freefall's
+  private app scope can include multiple windows, and its curated
+  presentation screenshots are separate from live capture.
+- **Ink and inspection:** highlights currently describe one rectangle;
+  add non-executing annotation shapes, clearing and an inspection view
+  that does not silently send additional context to a provider.
+- **Decisions and provider adapters:** the bundled typed planner decision
+  is not a standalone Decisions/Jev client. Gemini Computer Use needs
+  coordinate-to-target grounding and a safety acknowledgement path.
+  Codex CLI needs a verified confined subprocess with external tools
+  disabled. Qwen Omni uses a separate image event and 16 kHz audio input,
+  so the OpenAI Realtime adapter is not a drop-in substitute.
+- **Live tools, MCP, and pointer lane:** the Live tool contract exposes
+  one action at a time. Add auxiliary tool results separately from that
+  action path; MCP client/server contracts and a specialized pointer
+  grounding service still need explicit scope and local gate integration.
 
 1. Prove concurrency with scripted PCM, changed frames, provider audio,
    and a gated tool before the input stream ends, for both Live adapters.
