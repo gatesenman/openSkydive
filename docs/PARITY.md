@@ -66,7 +66,7 @@ exposed in the macOS app or that the Rust reference clients have GUI parity.
 | OpenAI Responses API | Aligned | `ff/providers/openai_responses.py` → selectable OpenAI Responses planner in `crates/brain/src/planner.rs`, with streaming text/image input, storage disabled by request, typed output and the same local execution gate. HTTP transport verified against a mock, not a live account. |
 | Anthropic Messages and Gemini streaming | Aligned | `ff/providers/{anthropic,gemini}.py` → `crates/brain/src/planner.rs`: mock-tested thin HTTP adapters. |
 | OpenRouter | Partial | `ff/providers/openrouter.py` → generic OpenAI-compatible endpoint can be configured, no native adapter settings or verification. |
-| Gemini Computer Use | Partial | `ff/providers/gemini_computer_use.py` → `crates/brain/src/planner.rs` sends selected-window screenshots only by opt-in and grounds click and replacement-text calls to uniquely matched accessibility elements. Model safety blocks stop the step; supported actions still require local confirmation. No other computer-use gestures or real cloud validation. |
+| Gemini Computer Use | Partial | `ff/providers/gemini_computer_use.py` → `crates/brain/src/planner.rs` sends selected-window screenshots only by opt-in and grounds click, replacement text, scroll, and a custom point-bound key-chord call to uniquely matched accessibility elements. Model safety blocks stop the step; supported actions still require local confirmation. No drag, ungrounded keyboard gestures, or real cloud validation. |
 | ChatGPT subscription via restricted Codex CLI | Missing | `ff/providers/chatgpt.py`, `Core/ChatGPTPlan.swift`, `App/ChatGPTPlanOption.swift` → `scripts/codex-readonly-smoke.py` probes an isolated unauthenticated Codex app-server. No planner integration, one-tool model turn, or login integration. |
 | Fake/demo provider | Aligned | `ff/providers/fake.py`, `ff/live/fake.py` → local Demo planner and separate loopback Live test mocks. |
 | Live OpenAI Realtime and Gemini Live adapters | Partial | `ff/live/{openai,gemini,agent}.py` → `native/{live,brain_link}.rs`: persistent per task, single `propose_action` tool, local gate; no continuous conversation across tasks. Both transport directions covered by mocks. |
@@ -146,7 +146,7 @@ The following gaps remain separate implementation work:
   annotation shapes and clearing independently of the read-only inspector.
 - **Decisions and provider adapters:** the standalone Decisions/Jev CLI
   does not replace the bundled planner decision. Gemini Computer Use still lacks
-  the rest of the gesture set and a provider-side acknowledgement path.
+  drag and a provider-side acknowledgement path.
   Codex CLI 0.178.0 was installed from npm and its app-server reported a
   read-only ephemeral thread and zero MCP servers using an isolated
   configuration. A real account, a one-tool model turn and exclusion of tools
