@@ -2,7 +2,7 @@ import type { Mode, Proposal, Status, Update } from "./protocol";
 
 export type Theme = "dark" | "light";
 export type TargetWindow = { id: string; title: string };
-export type Provider = "demo" | "open_ai" | "open_ai_responses" | "anthropic" | "gemini" | "open_ai_realtime" | "gemini_live";
+export type Provider = "demo" | "open_ai" | "open_ai_responses" | "anthropic" | "gemini" | "open_ai_realtime" | "gemini_live" | "qwen_omni";
 export type Settings = {
   provider: Provider; endpoint: string; model: string; share_image: boolean; show_image: boolean;
   spoken_reply: "off" | "local" | "provider";
@@ -12,9 +12,9 @@ export const defaults: Settings = {
 };
 export const providers = [
   ["demo", "Offline demo"], ["open_ai", "OpenAI-compatible"], ["open_ai_responses", "OpenAI Responses"], ["anthropic", "Anthropic"], ["gemini", "Gemini"],
-  ["open_ai_realtime", "OpenAI Realtime"], ["gemini_live", "Gemini Live"],
+  ["open_ai_realtime", "OpenAI Realtime"], ["gemini_live", "Gemini Live"], ["qwen_omni", "Qwen Omni (experimental)"],
 ] as const;
-export const isLive = (provider: Provider) => provider === "open_ai_realtime" || provider === "gemini_live";
+export const isLive = (provider: Provider) => provider === "open_ai_realtime" || provider === "gemini_live" || provider === "qwen_omni";
 export const modes: [Mode, string][] = [["guide", "Guide"], ["dry-run", "Dry-run"], ["background", "Background"], ["drive", "Drive"]];
 export const statusMessage: Record<Status, string> = {
   preview: "Preview only. No input was sent.",

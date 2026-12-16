@@ -16,11 +16,15 @@ pub enum Provider {
     Gemini,
     OpenAiRealtime,
     GeminiLive,
+    QwenOmni,
 }
 
 impl Provider {
     pub fn is_live(self) -> bool {
-        matches!(self, Self::OpenAiRealtime | Self::GeminiLive)
+        matches!(
+            self,
+            Self::OpenAiRealtime | Self::GeminiLive | Self::QwenOmni
+        )
     }
 }
 
@@ -44,6 +48,7 @@ impl Settings {
             Provider::Gemini => "gemini",
             Provider::OpenAiRealtime => "openai-realtime",
             Provider::GeminiLive => "gemini-live",
+            Provider::QwenOmni => "qwen-omni",
         };
         Ok(keyring::Entry::new(
             "openSkydive",

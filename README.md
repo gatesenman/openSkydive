@@ -65,6 +65,7 @@ not proof that an arbitrary action had its intended effect.
 | OpenAI-compatible | HTTP planning, hold-to-talk transcription with partial text, and optional provider speech. |
 | Anthropic / Gemini | HTTP planning; optional local Windows speech for task summaries. |
 | OpenAI Realtime / Gemini Live | Task-scoped WebSocket, optional selected-window frames, opt-in microphone and direct PCM playback. |
+| Qwen Omni (experimental) | DashScope WebSocket with optional selected-window images, opt-in 16 kHz microphone audio and gated actions. Verified against a loopback mock. |
 
 Configure a model, optional base or WebSocket URL, and key in Settings. Keys
 are stored in the OS keychain. Live mic starts off; use the mic toggle to enable

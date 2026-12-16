@@ -9,7 +9,7 @@ behavior differs or the reference ships it on a surface we don't cover.
 **Missing** means no corresponding feature was found. Freefall experimental
 and roadmap items are identified as such.
 
-Current matrix: 19 aligned, 43 partial, 9 missing.
+Current matrix: 19 aligned, 44 partial, 8 missing.
 
 Reference paths under `src/freefall/` below are abbreviated as `ff/`;
 `Core`, `Client`, and `App` denote the corresponding Swift modules under
@@ -70,7 +70,7 @@ exposed in the macOS app or that the Rust reference clients have GUI parity.
 | ChatGPT subscription via restricted Codex CLI | Missing | `ff/providers/chatgpt.py`, `Core/ChatGPTPlan.swift`, `App/ChatGPTPlanOption.swift` → no read-only ephemeral subprocess, one-tool boundary, or login integration. |
 | Fake/demo provider | Aligned | `ff/providers/fake.py`, `ff/live/fake.py` → local Demo planner and separate loopback Live test mocks. |
 | Live OpenAI Realtime and Gemini Live adapters | Partial | `ff/live/{openai,gemini,agent}.py` → `native/{live,brain_link}.rs`: persistent per task, single `propose_action` tool, local gate; no continuous conversation across tasks. Both transport directions covered by mocks. |
-| Qwen Omni realtime (experimental upstream) | Missing | `ff/live/qwen.py`, `ff/live/resolve.py` → no adapter. |
+| Qwen Omni realtime (experimental upstream) | Partial | `ff/live/qwen.py`, `ff/live/resolve.py` → experimental DashScope WebSocket transport in `native/live.rs`: Qwen-specific JPEG event, 16 kHz input, PCM playback, and gated tool calls. Verified with a mock, not a real DashScope account. |
 | Live `find`, `check`, `say`, `task` | Missing | `ff/live/agent.py` → only an action tool with current UIA context, no accessibility-first search with visual fallback, explicit decision query, speech bubble tool or regular-planner delegation. |
 | MCP stdio/HTTP and observe/run/status/tasks/act/decide/point/stop/set mode tools | Missing | `ff/mcp/`, `README.md` → no externally callable MCP interface. |
 | Dexter pointer lane | Missing | `ff/point/{dexter,gestures,wire}.py`, `ff/cli.py` → local companion overlay is not a specialized pointer/grounding service. |
@@ -108,7 +108,7 @@ exposed in the macOS app or that the Rust reference clients have GUI parity.
    response behavior does not prove this will happen before speech ends.
 3. Tool arguments pass through the line parser, gate, companion-arrival
    check, expiry, cancellation and window/element revalidation. The mock
-   test `both_live_mocks_receive_changed_frames_and_tools_use_the_drive_gate`
+   test `live_mocks_receive_changed_frames_and_tools_use_the_drive_gate`
    verifies individual inbound/outbound media and tool/interrupt paths. It
    is not a hardware or real-provider concurrency demonstration.
 4. The OpenAI-compatible PTT capture can emit an intent while listening,
@@ -148,8 +148,7 @@ The following missing rows remain separate implementation work:
   is not a standalone Decisions/Jev client. Gemini Computer Use needs
   coordinate-to-target grounding and a safety acknowledgement path.
   Codex CLI needs a verified confined subprocess with external tools
-  disabled. Qwen Omni uses a separate image event and 16 kHz audio input,
-  so the OpenAI Realtime adapter is not a drop-in substitute.
+  disabled.
 - **Live tools, MCP, and pointer lane:** the Live tool contract exposes
   one action at a time. Add auxiliary tool results separately from that
   action path; MCP client/server contracts and a specialized pointer

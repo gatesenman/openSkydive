@@ -1,4 +1,4 @@
-param([string]$Evidence = (Join-Path $HOME 'e2e-evidence'), [switch]$Early, [switch]$Responses)
+param([string]$Evidence = (Join-Path $HOME 'e2e-evidence'), [switch]$Early, [switch]$Responses, [switch]$Qwen)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root 'target/debug/openskydive-desktop.exe'
@@ -109,8 +109,14 @@ $mock = $editor = $panel = $talk = $null
 try {
     $mockArgs = @('-u', ('"' + (Join-Path $PSScriptRoot 'windows-v5-mock.py') + '"'), ('"' + $wav + '"'), '--port', '8777')
     if ($Early) { $mockArgs += '--early' }
-    $mock = Start-Process python.exe -ArgumentList $mockArgs -RedirectStandardOutput $log -RedirectStandardError $errLog -PassThru
-    $null = Wait-For 'STT fixture ready' { Select-String -LiteralPath $log -Pattern 'Mock ready' -Quiet }
+    if ($Qwen) {
+        $mock = Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+            ('"' + (Join-Path $PSScriptRoot 'windows-qwen-mock.ps1') + '"')) -RedirectStandardOutput $log -RedirectStandardError $errLog -PassThru
+        $null = Wait-For 'Qwen fixture ready' { Select-String -LiteralPath $log -Pattern 'Qwen mock ready' -Quiet }
+    } else {
+        $mock = Start-Process python.exe -ArgumentList $mockArgs -RedirectStandardOutput $log -RedirectStandardError $errLog -PassThru
+        $null = Wait-For 'STT fixture ready' { Select-String -LiteralPath $log -Pattern 'Mock ready' -Quiet }
+    }
     Start-Process notepad.exe -ArgumentList ('"' + $document + '"')
     $editor = Wait-For 'scratch Notepad window' {
         Get-Process notepad -ErrorAction SilentlyContinue |
@@ -136,10 +142,21 @@ try {
     }
 
     Press 'Settings'
-    if ($Responses) { Pick 'Provider' 'OpenAI Responses' }
+    if ($Qwen) { Pick 'Provider' 'Qwen Omni (experimental)' }
+    elseif ($Responses) { Pick 'Provider' 'OpenAI Responses' }
     else { Pick 'Provider' 'OpenAI-compatible' }
     Fill 'Model name' 'fixture'
-    Fill 'Base URL (optional)' 'http://127.0.0.1:8777/v1'
+    if ($Qwen) {
+        Fill 'WebSocket URL (optional)' 'ws://127.0.0.1:8776/'
+        $share = Wait-For 'Share screenshots checkbox' {
+            $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
+                Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::CheckBox -and
+                    $_.Current.Name -like 'Share screenshots with the provider*' } | Select-Object -First 1
+        }
+        $share.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+    } else {
+        Fill 'Base URL (optional)' 'http://127.0.0.1:8777/v1'
+    }
     Press 'Done'
     Pick 'Target window' $editor.MainWindowTitle -Refresh
     $null = Wait-For 'scratch Notepad selected' { Named $window $editor.MainWindowTitle.ToUpperInvariant() }
@@ -153,6 +170,27 @@ try {
         }
     }
     if ([ShortcutWindow]::ReadEditor($editorControl) -ne 'Disposable shortcut test document') { throw 'Wrong scratch document selected' }
+    if ($Qwen) {
+        Fill 'Message' 'type Qwen verified'
+        Press 'Send message'
+        try {
+            $null = Wait-For 'Qwen action updated scratch document' {
+                [ShortcutWindow]::ReadEditor($editorControl) -eq 'Qwen verified'
+            }
+        } catch {
+            $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
+                ForEach-Object { $_.Current.Name } | Where-Object { $_ } | ForEach-Object { Write-Host "Panel: $_" }
+            Get-Content -LiteralPath $panelLog | ForEach-Object { Write-Host "Native: $_" }
+            Get-Content -LiteralPath $errLog | ForEach-Object { Write-Host "Mock: $_" }
+            throw
+        }
+        $null = Wait-For 'Qwen mock received the JPEG and gate receipt' {
+            (Select-String -LiteralPath $log -Pattern 'Qwen JPEG received' -Quiet) -and
+                (Select-String -LiteralPath $log -Pattern 'Qwen gate receipt verified' -Quiet)
+        }
+        Write-Host 'Qwen Omni: desktop streamed a JPEG and verified a gated mock action in Notepad'
+        return
+    }
     if ($Responses) {
         Press 'Settings'
         Press 'Check readiness'

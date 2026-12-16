@@ -41,25 +41,31 @@ pub(crate) async fn live_audio(
     let failed = Arc::new(AtomicBool::new(false));
     let stream_failed = failed.clone();
     let playback_error = error.clone();
-    let playback = tauri::async_runtime::spawn_blocking(move || {
-        if let Err(err) = play_live_output(output, playing) {
-            playback_error(err.to_string());
-        }
-    });
-    let capture_error = error.clone();
-    let recording = tauri::async_runtime::spawn_blocking(move || {
-        let mut signal = signal;
-        if tauri::async_runtime::block_on(signal.wait_for(|s| *s == Signal::Listen)).is_err() {
-            return;
-        }
-        match microphone(capture, stream_failed, signal) {
-            Ok(stream) => {
-                let _ = closed.blocking_recv();
-                drop(stream);
+    std::thread::Builder::new()
+        .name("live-playback".into())
+        .spawn(move || {
+            if let Err(err) = play_live_output(output, playing) {
+                playback_error(err.to_string());
             }
-            Err(err) => capture_error(err.to_string()),
-        }
-    });
+        })?;
+    let capture_error = error.clone();
+    let (recorded, recording) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("live-recording".into())
+        .spawn(move || {
+            let mut signal = signal;
+            if tauri::async_runtime::block_on(signal.wait_for(|s| *s == Signal::Listen)).is_err() {
+                return;
+            }
+            match microphone(capture, stream_failed, signal) {
+                Ok(stream) => {
+                    let _ = closed.blocking_recv();
+                    drop(stream);
+                }
+                Err(err) => capture_error(err.to_string()),
+            }
+            let _ = recorded.send(());
+        })?;
     let result = async {
         loop {
             let on = !*muted.borrow_and_update();
@@ -82,7 +88,6 @@ pub(crate) async fn live_audio(
     drop(close);
     drop(listen);
     let _ = recording.await;
-    drop(playback);
     result
 }
 

@@ -4,7 +4,7 @@ use skydive_protocol::{Action, Element, Mode, Observation, Rect, Request, Status
 
 #[cfg(windows)]
 #[tokio::test(flavor = "current_thread")]
-async fn both_live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
+async fn live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
     use futures_util::{SinkExt, StreamExt};
     use serde_json::{Value, json};
     use skydive_brain::{Run, Step};
@@ -45,7 +45,9 @@ async fn both_live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
     for (provider, openai) in [
         (Provider::OpenAiRealtime, true),
         (Provider::GeminiLive, false),
+        (Provider::QwenOmni, true),
     ] {
+        let qwen = matches!(provider, Provider::QwenOmni);
         timeout(Duration::from_secs(12), async {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let endpoint = format!("ws://{}/mock", listener.local_addr().unwrap());
@@ -56,7 +58,12 @@ async fn both_live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
                 let setup = read(&mut socket).await;
                 if openai {
                     assert_eq!(setup["type"], "session.update");
-                    assert_eq!(setup["session"]["audio"]["input"]["turn_detection"]["type"], "server_vad");
+                    if qwen {
+                        assert_eq!(setup["session"]["input_audio_format"], "pcm16");
+                        assert_eq!(setup["session"]["turn_detection"]["type"], "server_vad");
+                    } else {
+                        assert_eq!(setup["session"]["audio"]["input"]["turn_detection"]["type"], "server_vad");
+                    }
                     send(&mut socket, json!({"type":"session.updated"})).await;
                 } else {
                     assert_eq!(setup["setup"]["model"], "models/mock");
@@ -65,6 +72,9 @@ async fn both_live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
                 }
                 let initial = read(&mut socket).await;
                 assert!(initial.to_string().contains("/9j/2Q=="));
+                if qwen {
+                    assert_eq!(initial["type"], "input_image_buffer.append");
+                }
                 let context = read(&mut socket).await;
                 assert!(context.to_string().contains("type and select hello"));
                 if openai {
@@ -81,8 +91,14 @@ async fn both_live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
                 assert!(changed.to_string().contains("/9gA/9k="));
                 if openai {
                     assert_eq!(mic["type"], "input_audio_buffer.append");
-                    assert_eq!(mic["audio"], "AQIDBA==");
-                    send(&mut socket, json!({"type":"response.output_audio.delta","delta":"BQYHCA=="})).await;
+                    if qwen {
+                        assert_eq!(changed["type"], "input_image_buffer.append");
+                        assert_eq!(mic["audio"], "AQIEBQ==");
+                        send(&mut socket, json!({"type":"response.audio.delta","delta":"BQYHCA=="})).await;
+                    } else {
+                        assert_eq!(mic["audio"], "AQIDBA==");
+                        send(&mut socket, json!({"type":"response.output_audio.delta","delta":"BQYHCA=="})).await;
+                    }
                 } else {
                     assert_eq!(mic["realtimeInput"]["audio"]["mimeType"], "audio/pcm;rate=24000");
                     assert_eq!(mic["realtimeInput"]["audio"]["data"], "AQIDBA==");
@@ -120,7 +136,11 @@ async fn both_live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
                 )
                 .await;
                 let idle = read(&mut socket).await;
-                assert!(idle.to_string().contains("CQo="));
+                if qwen {
+                    assert_eq!(idle["audio"], "CQoAAA==");
+                } else {
+                    assert!(idle.to_string().contains("CQo="));
+                }
                 for _ in 0..24 {
                     send(&mut socket, if openai {
                         json!({"type":"response.output_audio.delta","delta":"BQYHCA=="})
@@ -160,6 +180,9 @@ async fn both_live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
                 planning.await.unwrap();
                 client.offer_live_screen("/9gA/9k=".into()).await.unwrap();
                 client.audio(&[1, 2, 3, 4]).await.unwrap();
+                if qwen {
+                    client.audio(&[5, 6]).await.unwrap();
+                }
             });
             assert!(matches!(events.recv().await.unwrap(), LiveEvent::Audio(pcm) if pcm == [5, 6, 7, 8]));
             let Step::Proposal(pending) = step.unwrap() else {
@@ -176,6 +199,9 @@ async fn both_live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
                 Step::Finished(Status::Done, _)
             ));
             client.audio(&[9, 10]).await.unwrap();
+            if qwen {
+                client.audio(&[0, 0, 0, 0]).await.unwrap();
+            }
             loop {
                 match events.recv().await {
                     Ok(LiveEvent::Interrupted) => break,
