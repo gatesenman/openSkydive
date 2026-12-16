@@ -64,6 +64,7 @@ not proof that an arbitrary action had its intended effect.
 | Offline demo | Local fixtures; no provider key needed. |
 | OpenAI-compatible | HTTP planning, hold-to-talk transcription with partial text, and optional provider speech. |
 | Anthropic / Gemini | HTTP planning; optional local Windows speech for task summaries. |
+| Gemini Computer Use | Opt-in selected-window screenshots. Grounded click and replacement-text proposals require local confirmation. Mock-tested only. |
 | OpenAI Realtime / Gemini Live | Task-scoped WebSocket, optional selected-window frames, opt-in microphone and direct PCM playback. |
 | Qwen Omni (experimental) | DashScope WebSocket with optional selected-window images, opt-in 16 kHz microphone audio and gated actions. Verified against a loopback mock. |
 
@@ -74,6 +75,10 @@ for a spoken instruction. If the provider detects speech interrupting a
 response, playback and the current task stop; a new request starts a new
 session. Completed actions are not undone. Use headphones to avoid speaker
 feedback into the mic.
+
+For a standalone assessment, run `openskydive decide --backend openai --text "evidence"`
+or use `--backend jev`. Set `OPENAI_API_KEY` or `TYPESAFE_API_KEY`, respectively.
+Only the supplied text is sent; the returned probabilities never authorize an action.
 
 ## Windows shortcuts and verification
 

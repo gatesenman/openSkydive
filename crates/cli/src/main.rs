@@ -1,5 +1,5 @@
 use anyhow::{Result, bail, ensure};
-use skydive_brain::{Demo, plan};
+use skydive_brain::{DecisionBackend, Demo, plan};
 use skydive_platform::{Native, Platform};
 use skydive_protocol::{Element, Mode, Observation, Rect, Request};
 
@@ -95,8 +95,18 @@ async fn main() -> Result<()> {
         Some("bench") if args.get(1).is_some_and(|arg| arg == "capture") => {
             bench_capture(&Native, &args[2..])
         }
+        Some("decide") if args.len() == 5 && args[1] == "--backend" && args[3] == "--text" => {
+            let (backend, env) = match args[2].as_str() {
+                "openai" => (DecisionBackend::OpenAi, "OPENAI_API_KEY"),
+                "jev" => (DecisionBackend::Jev, "TYPESAFE_API_KEY"),
+                _ => bail!("Expected decision backend openai or jev"),
+            };
+            let key = std::env::var(env).map_err(|_| anyhow::anyhow!("Missing {env}"))?;
+            println!("{}", backend.assess(&args[4], &key).await?);
+            Ok(())
+        }
         _ => bail!(
-            "Usage: openskydive doctor | demo [request] | windows | inspect --window ID | run --window ID --text TEXT [--dry-run] [--quiet] | bench capture --window ID [--samples N]"
+            "Usage: openskydive doctor | demo [request] | windows | inspect --window ID | run --window ID --text TEXT [--dry-run] [--quiet] | bench capture --window ID [--samples N] | decide --backend openai|jev --text TEXT"
         ),
     }
 }

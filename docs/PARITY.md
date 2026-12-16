@@ -9,7 +9,7 @@ behavior differs or the reference ships it on a surface we don't cover.
 **Missing** means no corresponding feature was found. Freefall experimental
 and roadmap items are identified as such.
 
-Current matrix: 19 aligned, 45 partial, 7 missing.
+Current matrix: 19 aligned, 46 partial, 6 missing.
 
 Reference paths under `src/freefall/` below are abbreviated as `ff/`;
 `Core`, `Client`, and `App` denote the corresponding Swift modules under
@@ -60,7 +60,7 @@ exposed in the macOS app or that the Rust reference clients have GUI parity.
 | Instant commands and repeat | Partial | `ff/instant.py`, `Client/ClientSession.swift` → `crates/brain/src/planner.rs`: exact local commands incl. show window/select all and calculator launch, not full pointer click, scrolling, tab/zoom/key, quoted typing/open and time-bound again/a-little-more grammar. |
 | Typed for-me/done/risky/stale and offline decisions | Aligned | `ff/decide/local.py`, `ff/decide/base.py` → `crates/brain/src/{lib,planner}.rs`: bounded fields and conservative local heuristic. |
 | Provider structured decisions and decider selection | Partial | `ff/decide/structured.py` → `crates/brain/src/planner.rs`: optional structured decision returned with proposal; no independently selectable backend. |
-| OpenAI Decisions and Jev/TypeSafe deciders | Missing | `ff/decide/{openai_decisions,jev}.py` → no equivalent. |
+| OpenAI Decisions and Jev/TypeSafe deciders | Partial | `ff/decide/{openai_decisions,jev}.py` → standalone CLI `decide` and `crates/brain/src/decisions.rs` send explicit text evidence and validate four predicate probabilities. No image, score, choice, OpenRouter route, automatic planner integration, or real-provider validation. |
 | OpenAI-compatible Chat Completions | Aligned | `ff/providers/openai_compatible.py` → `crates/brain/src/planner.rs`: thin streaming HTTP adapter with custom endpoint. |
 | Ollama, LM Studio, vLLM | Partial | `ff/config.py`, `ff/providers/openai_compatible.py` → compatible endpoint route, no dedicated selectors, defaults, diagnostics, or per-server verification. |
 | OpenAI Responses API | Aligned | `ff/providers/openai_responses.py` → selectable OpenAI Responses planner in `crates/brain/src/planner.rs`, with streaming text/image input, storage disabled by request, typed output and the same local execution gate. HTTP transport verified against a mock, not a live account. |
@@ -144,8 +144,8 @@ The following missing rows remain separate implementation work:
 - **Ink and inline inspection:** highlights currently describe one
   rectangle; add non-executing annotation shapes, clearing and an
   in-desktop inspection view based on locally read accessibility data.
-- **Decisions and provider adapters:** the bundled typed planner decision
-  is not a standalone Decisions/Jev client. Gemini Computer Use still lacks
+- **Decisions and provider adapters:** the standalone Decisions/Jev CLI
+  does not replace the bundled planner decision. Gemini Computer Use still lacks
   the rest of the gesture set and a provider-side acknowledgement path.
   Codex CLI needs a verified confined subprocess with external tools
   disabled.
