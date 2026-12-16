@@ -9,7 +9,7 @@ behavior differs or the reference ships it on a surface we don't cover.
 **Missing** means no corresponding feature was found. Freefall experimental
 and roadmap items are identified as such.
 
-Current matrix: 19 aligned, 37 partial, 15 missing.
+Current matrix: 19 aligned, 40 partial, 12 missing.
 
 Reference paths under `src/freefall/` below are abbreviated as `ff/`;
 `Core`, `Client`, and `App` denote the corresponding Swift modules under
@@ -123,10 +123,10 @@ exposed in the macOS app or that the Rust reference clients have GUI parity.
 | --- | --- | --- |
 | `doctor`, versions and provider ping | Partial | `ff/cli.py`: `--version`, `doctor --ping/--ping-spec` and permissions, model/key/local server diagnostics → `crates/cli/src/main.rs`: build/platform output only. |
 | Offline demo | Aligned | `freefall-client/OverlayDemo.swift`, `ff/providers/fake.py` → demo fixture CLI and desktop planner. Freefall Python CLI does not declare a top-level `demo` subcommand. |
-| `run` and common CLI flags | Missing | `ff/cli.py`: `--config --key-env --display --exclude-app --capture-backend --provider --decider --text --voice --voice-file --stt --dry-run --live --yes-live --max-turns --fps --runs-dir --no-tap --no-confirm --quiet` → no equivalent desktop-driving CLI. Bypass flags are not a proposal to relax local safeguards. |
-| Headless Swift and Rust clients | Missing | `app/Sources/freefall-client/`, `clients/{core,windows,linux}/`: connect, diagnose, scripted probes and UIA/AT-SPI clients → debug fixture CLI and Windows GUI only. |
+| `run` and common CLI flags | Partial | `ff/cli.py` → Windows CLI `run --window ID --text TEXT --provider demo --dry-run --quiet` previews a task against fresh accessibility data without input or image sharing. Other providers, desktop execution, capture settings, and voice/Live flags are not implemented here. Do not add approval bypasses. |
+| Headless Swift and Rust clients | Partial | `app/Sources/freefall-client/`, `clients/{core,windows,linux}/` → Rust CLI can enumerate actual Windows targets and preview an offline plan without the GUI. No independent brain connection, Linux native client, audio, or gated execution in the CLI. |
 | Six-clock JSONL / `replay` | Partial | `ff/{clock,telemetry}.py`, `ff/cli.py`, `Client/ClientSession.swift` → native timing stderr and Windows p50/p95 script stage measurements; no six-clock per-run JSONL or replay. |
-| `bench capture` and `bench live` | Missing | `ff/bench_live.py`, `ff/cli.py` (capture/provider pings, fixture Live vs planner and JSON export) → no repeatable audio-to-action benchmark. |
+| `bench capture` and `bench live` | Partial | `ff/bench_live.py`, `ff/cli.py` → `bench capture` reports local selected-window capture p50/p95, change count and encoded bytes as JSON; no image pixels are written to the report. No `bench live`, transport timing, or audio-to-action comparison. |
 | Python/Swift/Rust protocol and parser conformance | Partial | `protocol/README.md`, `tests/test_protocol_spec.py`, Swift tests and `clients/core/tests/` → Rust schema + TS generation, protocol round-trip and spawned child mocks; no cross-implementation Freefall wire test (not wire-compatible). |
 | Engine, policy, voice, latency and UI fixtures | Partial | `tests/`, `app/Tests/`, `app/Sources/FixtureApp/`, `clients/scripts/fake_brain.py` → Rust tests, HTTP/WS mocks, Calculator/Notepad UIA and SendInput/WAV E2E; real cloud/mobile/macOS voice and sustained multimedia stress not established. |
 | Native macOS 14+, Windows and Linux | Partial | `README.md`, `clients/README.md`: macOS flagship, experimental Windows/Linux clients vary by feature → Windows implementation, cross-platform Rust/Tauri structure without equivalent macOS AX/ScreenCaptureKit or Linux AT-SPI execution. |

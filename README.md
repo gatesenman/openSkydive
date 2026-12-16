@@ -29,6 +29,16 @@ On Windows, launch `target/debug/openskydive-desktop.exe`. Keep
 Calculator or a scratch Notepad window. Try `compute 12+30` or
 `type and select hello`.
 
+```powershell
+cargo run -p openskydive -- windows
+cargo run -p openskydive -- run --window WINDOW_ID --text "Inspect this window" --dry-run
+cargo run -p openskydive -- bench capture --window WINDOW_ID --samples 30
+```
+
+Use the window ID from `windows`. `run` uses the offline planner and never
+sends OS input. The capture benchmark reports local timings and frame counts
+as JSON, not screenshots.
+
 ## Architecture and modes
 
 The Tauri panel starts a Rust brain process for each task. An authenticated

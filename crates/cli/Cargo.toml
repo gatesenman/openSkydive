@@ -9,4 +9,5 @@ anyhow = "1"
 serde_json.workspace = true
 skydive-protocol = { path = "../protocol" }
 skydive-brain = { path = "../brain" }
+skydive-platform = { path = "../platform" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
