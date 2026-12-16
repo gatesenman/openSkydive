@@ -11,12 +11,12 @@ use ::windows::{
             SystemInformation::GetSystemDirectoryW,
             Threading::{
                 AttachThreadInput, GetCurrentThreadId, GetProcessTimes, OpenProcess,
-                PROCESS_QUERY_LIMITED_INFORMATION,
+                PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
             },
         },
         UI::{Accessibility::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
-    core::{BOOL, BSTR},
+    core::{BOOL, BSTR, PWSTR},
 };
 use anyhow::{Context, ensure};
 use skydive_protocol::{Action, Chord, Element, LocalApp, Mode, ScrollAxis};
@@ -656,6 +656,22 @@ fn fallback(
 }
 
 impl Platform for Native {
+    fn application_id(&self, window: &str) -> Result<String> {
+        let (_, _, process) = selected_handle(window)?;
+        let mut image = vec![0u16; 32_768];
+        let mut size = image.len() as u32;
+        unsafe {
+            QueryFullProcessImageNameW(
+                process.0,
+                PROCESS_NAME_WIN32,
+                PWSTR(image.as_mut_ptr()),
+                &mut size,
+            )?;
+        }
+        ensure!(size > 0, "Target process has no executable path");
+        Ok(String::from_utf16(&image[..size as usize])?.to_lowercase())
+    }
+
     fn capture_window(&self, window: &str) -> Result<String> {
         let (hwnd, _, _, bounds) = selected(window)?;
         let rect = rect_for(bounds, bounds).context("Invalid window size")?;

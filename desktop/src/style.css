@@ -167,6 +167,10 @@ button, select, textarea, input { outline: none; }
 .switch-row input:checked { background: var(--button); }.switch-row input::after { content: ""; position: absolute; width: 10px; height: 10px; left: 2px; top: 2px; background: var(--muted); border-radius: 50%; transition: transform .15s; }
 .switch-row input:checked::after { transform: translateX(11px); background: var(--button-text); }
 .settings-footer { border-top: 1px solid var(--line); justify-content: space-between; }
+.latency-panel { padding: 3px 8px; color: var(--muted); font-size: 10px; }
+.latency-panel summary { cursor: pointer; }
+.latency-panel dl { margin: 2px 0; }
+.latency-panel dl div { display: flex; justify-content: space-between; gap: 8px; }
 .muted { color: var(--muted); }
 
 .overlay, .overlay body, .overlay #root { background: transparent; height: 100%; overflow: hidden; }

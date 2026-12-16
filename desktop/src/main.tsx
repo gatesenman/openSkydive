@@ -11,7 +11,7 @@ const avatar = new URL("../icon.svg", import.meta.url).href;
 type Scene = {
   id: string; intent: string; rect: [number, number, number, number];
   panel: [number, number, number, number];
-  path: [[number, number], [number, number], [number, number]]; label_left: boolean;
+  path: [[number, number], [number, number], [number, number]]; label_left: boolean; replay: boolean;
 };
 
 function Overlay() {
@@ -67,13 +67,13 @@ function CompanionFlight({ scene }: { scene: Scene }) {
     <div style={{ position: "absolute", inset: 0, clipPath: outlineMask }}>
       <div className="outline" style={{ left, top, width, height }} />
     </div>
-    <div className="scene-flight" style={flight} ref={cursor}>
+    {!scene.replay && <div className="scene-flight" style={flight} ref={cursor}>
       <MousePointer2 size={18} className="scene-pointer" aria-hidden />
       <div className="scene-buddy" data-left={scene.label_left}>
         <img src={avatar} alt="" />
         <span>{scene.intent}</span>
       </div>
-    </div>
+    </div>}
   </div>;
 }
 

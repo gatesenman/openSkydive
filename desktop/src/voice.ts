@@ -6,7 +6,7 @@ import type { Settings } from "./workspace-state";
 type VoiceState = "starting" | "listening" | "partial" | "intent" | "transcribing" | "final" | "error";
 type VoiceUpdate = { id: number; state: VoiceState; text: string };
 
-export function useVoice(settings: Settings, enabled: boolean, draft: (text: string) => void, submit: (text: string) => void, notice: (text: string) => void) {
+export function useVoice(settings: Settings, enabled: boolean, draft: (text: string) => void, submit: (text: string, capture: number) => void, notice: (text: string) => void) {
   const current = useRef<{ id: number; released: boolean; submitted?: string }>(undefined);
   const serial = useRef(0);
   const [state, setState] = useState<VoiceState>();
@@ -45,7 +45,7 @@ export function useVoice(settings: Settings, enabled: boolean, draft: (text: str
           notice("An early request was already submitted. Review the final transcript before sending it.");
         }
       }
-      else if (message.text) submit(message.text);
+      else if (message.text) submit(message.text, capture.id);
       else notice("No speech detected.");
       return;
     }
@@ -53,7 +53,7 @@ export function useVoice(settings: Settings, enabled: boolean, draft: (text: str
     if (message.state === "intent") {
       if (!capture.submitted) {
         capture.submitted = message.text;
-        submit(message.text);
+        submit(message.text, capture.id);
       }
       return;
     }

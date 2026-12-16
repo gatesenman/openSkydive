@@ -800,6 +800,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn checkpoint_reuses_completed_receipts_but_cannot_reuse_pending_input() {
+        let mut run = Run::new(request(Mode::Drive, "type and select hello"));
+        let stopped = std::sync::atomic::AtomicBool::new(false);
+        let mut frame = observation();
+        let before = run.checkpoint().unwrap();
+        let Step::Proposal(step) = run.next(&frame, &Demo, &stopped).await.unwrap() else {
+            panic!("Expected action")
+        };
+        assert!(run.checkpoint().is_none());
+        let id = step.proposal().id.clone();
+        let approved = step.authorize_automatic(&id, Instant::now()).unwrap();
+        frame.snapshot = "fresh".into();
+        frame.elements[0].value = Some("hello".into());
+        assert_eq!(run.record(approved, &frame).unwrap(), Status::Verified);
+        assert_eq!(run.checkpoint().unwrap().completed(), 1);
+        let mut resumed = before;
+        let Step::Proposal(fresh) = resumed.next(&frame, &Demo, &stopped).await.unwrap() else {
+            panic!("Expected replanned action")
+        };
+        assert_ne!(fresh.proposal().id, id);
+        assert_eq!(fresh.proposal().snapshot, "fresh");
+    }
+
+    #[tokio::test]
     async fn verification_checks_fresh_matching_native_state() {
         for (snapshot, value, expected) in [
             ("frame1", "hello", Status::Unverified),

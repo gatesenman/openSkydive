@@ -56,6 +56,9 @@ impl From<Observation> for Inspection {
 
 pub trait Platform {
     fn windows(&self) -> Result<Vec<Window>>;
+    fn application_id(&self, _: &str) -> Result<String> {
+        bail!("Native application identity is not implemented on this platform")
+    }
     fn capture_window(&self, _: &str) -> Result<String> {
         bail!("Live capture is not implemented on this platform")
     }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { decodeSettings, defaults, finishOnboarding, needsOnboarding, onboardingSteps, saveSettings } from "./workspace-state.ts";
+import { auditEntry, decodeSettings, defaults, finishOnboarding, loadAudit, needsOnboarding, onboardingSteps, saveAudit, saveSettings } from "./workspace-state.ts";
 
 test("reads legacy settings and migrates them to version 1 without storing extra fields", () => {
   let raw = JSON.stringify({ ...defaults, provider: "gemini_live", endpoint: "wss://example.invalid", key: "test-only" });
@@ -31,4 +31,16 @@ test("invalid values do not opt into media or replace a future version", () => {
   const future = '{"version":2,"settings":{"share_image":true}}';
   assert.deepEqual(decodeSettings(future), defaults);
   saveSettings(defaults, { getItem: () => future, setItem: () => assert.fail("overwrote future version") });
+});
+
+test("audit history persists only bounded receipt metadata and ignores previews", () => {
+  const proposal = { id: "one", window: "selected-window", action: { kind: "type_text", element: "editor", text: "private text", intent: "private intent" } };
+  assert.equal(auditEntry(proposal, "preview", 10), undefined);
+  const entry = auditEntry(proposal, "verified", 10);
+  assert.deepEqual(entry, { id: "one", window: "selected-window", time: 10, verb: "type_text", element: "editor", status: "verified" });
+  let raw;
+  saveAudit(Array.from({length: 110}, (_, index) => ({ ...entry, id: String(index) })), {setItem: (_key, data) => { raw = data; }});
+  assert.equal(loadAudit({getItem: () => raw}).length, 100);
+  assert.doesNotMatch(raw, /private|snapshot|jpeg/);
+  assert.deepEqual(loadAudit({getItem: () => "[null,{}]"}), []);
 });

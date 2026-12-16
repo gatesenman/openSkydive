@@ -52,6 +52,42 @@ export type Turn = {
   result?: { status: Status | "error"; text: string };
 };
 
+export type AuditEntry = {
+  id: string; time: number; verb: string; window: string; element: string | null;
+  status: "applied" | "verified" | "unverified" | "denied";
+};
+const auditKey = "openSkydive.audit.v1";
+const auditLimit = 100;
+
+export function auditEntry(proposal: Proposal, status: Status, time = Date.now()): AuditEntry | undefined {
+  if (status !== "applied" && status !== "verified" && status !== "unverified" && status !== "denied") return;
+  return {
+    id: proposal.id, time, verb: proposal.action.kind, window: proposal.window,
+    element: "element" in proposal.action ? proposal.action.element : null, status,
+  };
+}
+
+export function loadAudit(storage: Pick<Storage, "getItem"> = localStorage): AuditEntry[] {
+  try {
+    const entries: unknown = JSON.parse(storage.getItem(auditKey) ?? "[]");
+    if (!Array.isArray(entries)) return [];
+    return entries.slice(0, auditLimit).flatMap((entry: AuditEntry | null) => {
+      if (!entry || typeof entry.id !== "string" || typeof entry.window !== "string" ||
+        typeof entry.verb !== "string" || typeof entry.time !== "number" ||
+        !Number.isFinite(new Date(entry.time).getTime()) ||
+        (entry.element !== null && typeof entry.element !== "string") ||
+        !["applied", "verified", "unverified", "denied"].includes(entry.status)) return [];
+      const { id, time, verb, window, element, status } = entry;
+      return [{ id, time, verb, window, element, status }];
+    });
+  } catch { return []; }
+}
+
+export function saveAudit(entries: AuditEntry[], storage: Pick<Storage, "setItem"> = localStorage) {
+  try { storage.setItem(auditKey, JSON.stringify(entries.slice(0, auditLimit))); }
+  catch { /* History remains available until the window closes. */ }
+}
+
 const settingsKey = "openSkydive.settings";
 const settingsVersion = 1;
 const onboardingKey = "openSkydive.onboarding";

@@ -1,18 +1,26 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowUp, ChevronDown, CircleAlert, Eye, GripHorizontal, Maximize2, Mic, MicOff, Minus, Monitor, RefreshCw, ScanLine, Settings2, Square } from "lucide-react";
+import { ArrowUp, ChevronDown, CircleAlert, Eye, GripHorizontal, History, Maximize2, Mic, MicOff, Minus, Monitor, RefreshCw, ScanLine, Settings2, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Conversation, Welcome } from "./conversation";
 import { useFloatingWindow } from "./floating";
+import { HistoryDialog } from "./history";
 import { InspectionDialog } from "./inspection";
 import { usePerception } from "./perception";
-import type { Mode } from "./protocol";
+import { PolicyDialog } from "./policy";
+import type { Mode, Proposal, Status } from "./protocol";
 import { SettingsDialog } from "./settings";
 import { useVoice } from "./voice";
-import { defaults, finishOnboarding, finishTurn, isLive, loadSettings, modelLabel, modes, needsOnboarding, providers, receiveUpdate, runsAutomatically, saveSettings, statusMessage } from "./workspace-state";
+import { auditEntry, defaults, finishOnboarding, finishTurn, isLive, loadAudit, loadSettings, modelLabel, modes, needsOnboarding, providers, receiveUpdate, runsAutomatically, saveAudit, saveSettings, statusMessage } from "./workspace-state";
 import type { PanelUpdate, Provider, TargetWindow, Theme, Turn } from "./workspace-state";
 
 const avatar = new URL("../icon.svg", import.meta.url).href;
+const latencyStages = [
+  ["speech_to_action", "PTT speech start → first action"],
+  ["action_to_frame", "Action start → next frame"],
+  ["frame_to_model", "Shared frame → planner response"],
+] as const;
+type LatencyStage = typeof latencyStages[number][0];
 
 export function Workspace() {
   const [windows, setWindows] = useState<TargetWindow[]>([]);
@@ -24,21 +32,29 @@ export function Workspace() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [setupOpen, setSetupOpen] = useState(needsOnboarding);
   const [inspectionOpen, setInspectionOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [policyOpen, setPolicyOpen] = useState(false);
+  const [audit, setAudit] = useState(loadAudit);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [active, setActive] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [resumable, setResumable] = useState<{ id: string; target: string }>();
   const [liveMic, setLiveMic] = useState(false);
   const [notice, setNotice] = useState("");
   const [liveNotice, setLiveNotice] = useState("");
+  const [latency, setLatency] = useState<Partial<Record<LatencyStage, number>>>({});
+  const [latencyOpen, setLatencyOpen] = useState(false);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const chat = useRef<HTMLDivElement>(null);
-  const current = useRef<{ id: string; revision: number } | undefined>(undefined);
+  const current = useRef<{ id: string; revision: number; target: string } | undefined>(undefined);
   const revision = useRef(0);
+  const auditPending = useRef<Proposal | undefined>(undefined);
   const floating = useFloatingWindow();
   const perception = usePerception(target, setNotice);
   const selected = windows.find(window => window.id === target);
   const locked = !!active;
-  const voice = useVoice(settings, !!selected && !settingsOpen && !setupOpen && !inspectionOpen, setDraft, start, setNotice);
+  const voice = useVoice(settings, !!selected && !settingsOpen && !setupOpen && !inspectionOpen && !historyOpen && !policyOpen, setDraft,
+    (text, capture) => start(text, false, capture), setNotice);
   const status = voice.state === "starting" ? "Starting mic" : voice.state === "transcribing" ? "Transcribing" : voice.state ? "Listening" : locked && liveMic && isLive(settings.provider) ? "Live mic on" : busy ? "Working" : locked ? "Review step" : perception.frame ? "Watching" : perception.enabled ? "Starting preview" : "Ready";
 
   async function refresh() {
@@ -52,30 +68,42 @@ export function Workspace() {
 
   useEffect(() => {
     void refresh();
-    const subscription = listen("task-stopped", () => {
+    const subscription = listen<boolean>("task-stopped", ({ payload }) => {
       const run = current.current;
       current.current = undefined;
       revision.current++;
       setActive(undefined);
       setBusy(false);
       setLiveNotice("");
+      setResumable(previous => payload ? (run ?? previous) : undefined);
       perception.stop();
       if (run) edit(run.id, turn => finishTurn(turn, "stopped", statusMessage.stopped));
     });
     const liveErrors = listen<string>("live-audio-error", event => setNotice(event.payload));
     const liveNotices = listen<string>("live-notice", event => setLiveNotice(event.payload));
-    return () => { void subscription.then(unlisten => unlisten()); void liveErrors.then(unlisten => unlisten()); void liveNotices.then(unlisten => unlisten()); };
+    const latencySamples = listen<{ stage: LatencyStage; ms: number }>("task-latency", ({ payload }) =>
+      setLatency(previous => ({ ...previous, [payload.stage]: payload.ms })));
+    return () => { for (const listener of [subscription, liveErrors, liveNotices, latencySamples]) void listener.then(unlisten => unlisten()); };
   }, []);
   useEffect(() => { saveSettings(settings); }, [settings]);
+  useEffect(() => { saveAudit(audit); }, [audit]);
   useEffect(() => { localStorage.setItem("openSkydive.theme", theme); }, [theme]);
   useEffect(() => { if (chat.current) chat.current.scrollTop = chat.current.scrollHeight; }, [turns, busy, floating.collapsed]);
 
   function edit(id: string, update: (turn: Turn) => Turn) {
     setTurns(existing => existing.map(turn => turn.id === id ? update(turn) : turn));
   }
+  function recordAudit(status: Status) {
+    if (!auditPending.current) return;
+    const entry = auditEntry(auditPending.current, status);
+    auditPending.current = undefined;
+    if (entry) setAudit(previous => [entry, ...previous.filter(item => item.id !== entry.id)].slice(0, 100));
+  }
   async function apply(run: { id: string; revision: number }, update: PanelUpdate) {
     while (revision.current === run.revision) {
       const next = update;
+      if (next.receipt) recordAudit(next.receipt.status);
+      auditPending.current = next.proposal ?? undefined;
       edit(run.id, turn => receiveUpdate(turn, next));
       if (next.proposal && runsAutomatically(next.proposal)) {
         update = await invoke<PanelUpdate>("execute_automatic", { id: next.proposal.id });
@@ -100,17 +128,19 @@ export function Workspace() {
       if (revision.current === run.revision) {
         edit(run.id, turn => finishTurn(turn, "error", String(error)));
         current.current = undefined;
-        try { await invoke("stop"); } catch { /* the task may already be gone */ }
+        try { await invoke("stop", { discard: true }); } catch { /* the task may already be gone */ }
         if (revision.current === run.revision) setActive(undefined);
       }
     } finally { if (revision.current === run.revision) setBusy(false); }
   }
 
-  function start(request: string, listenFirst = false) {
+  function start(request: string, listenFirst = false, voiceCapture?: number) {
     if (!selected || !request.trim()) return;
     const previous = active;
     const id = String(++revision.current);
-    const run = { id, revision: revision.current };
+    const run = { id, revision: revision.current, target };
+    setResumable(undefined);
+    auditPending.current = undefined;
     current.current = run;
     setDraft("");
     setNotice("");
@@ -123,15 +153,32 @@ export function Workspace() {
     ]);
     setActive(id);
     void perform(run, async () => {
-      const update = await invoke<PanelUpdate>("propose", { request: { window: target, request, mode }, settings, liveMic, listenFirst });
+      const update = await invoke<PanelUpdate>("propose", { request: { window: target, request, mode }, settings, liveMic, listenFirst, voiceCapture });
       await apply(run, update);
     });
   }
 
   function send() {
     if (!selected) return;
-    if (draft.trim()) start(draft.trim());
+    if (draft.trim().toLowerCase() === "continue" && resumable?.target === target && !locked && !isLive(settings.provider)) continuation();
+    else if (draft.trim()) start(draft.trim());
     else if (isLive(settings.provider) && liveMic && !locked) start("Listen for my spoken instruction.", true);
+  }
+
+  function continuation() {
+    if (!resumable || resumable.target !== target || locked || isLive(settings.provider)) return;
+    const run = { ...resumable, revision: ++revision.current };
+    current.current = run;
+    auditPending.current = undefined;
+    setResumable(undefined);
+    setDraft("");
+    setNotice("");
+    edit(run.id, turn => ({ ...turn, result: undefined }));
+    setActive(run.id);
+    void perform(run, async () => {
+      const update = await invoke<PanelUpdate>("continue_task", { settings, target });
+      await apply(run, update);
+    });
   }
 
   function decide(id: string, accept: boolean) {
@@ -141,6 +188,7 @@ export function Workspace() {
       if (!accept) {
         await invoke("reject", { id });
         if (revision.current !== run.revision) return;
+        recordAudit("denied");
         edit(run.id, turn => finishTurn(turn, "denied", statusMessage.denied));
         current.current = undefined;
         setActive(undefined);
@@ -189,6 +237,7 @@ export function Workspace() {
           <img src={avatar} alt="" /><strong>openSkydive</strong>
           <span className="drag-handle"><GripHorizontal size={18} /></span>
           <span className="session-status" title={status}><span className="live-dot" data-busy={busy} />{status}</span>
+          <button type="button" className="icon-button" aria-label="Action history" disabled={locked} onClick={() => setHistoryOpen(true)}><History size={16} /></button>
           <button type="button" className="icon-button" aria-label="Settings" disabled={locked} onClick={() => setSettingsOpen(true)}><Settings2 size={17} /></button>
           <button type="button" className="icon-button" aria-label="Switch to mini mode" title="Mini mode" disabled={floating.moving} onClick={() => void floating.toggle()}><Minus size={17} /></button>
         </header>
@@ -197,6 +246,16 @@ export function Workspace() {
             turns.map(turn => <Conversation key={turn.id} turn={turn} busy={busy && active === turn.id} active={active === turn.id} decide={decide} />)}
         </main>
         <footer className="composer-wrap">
+          {resumable?.target === target && !locked && !isLive(settings.provider) &&
+            <button type="button" className="button secondary" onClick={continuation}>Continue interrupted task</button>}
+          <details open={latencyOpen} onToggle={event => setLatencyOpen(event.currentTarget.open)} className="latency-panel">
+            <summary>Latency</summary>
+            <dl aria-label="Latest latency samples">
+              {latencyStages.map(([stage, label]) => <div key={stage}>
+                <dt>{label}</dt><dd>{latency[stage] === undefined ? "Not measured" : `${latency[stage]} ms`}</dd>
+              </div>)}
+            </dl>
+          </details>
           {notice && <p className="notice" role="status"><CircleAlert size={13} /> {notice}</p>}
           {liveNotice && <p className="notice" role="status">Live assistant: {liveNotice}</p>}
           <form className="composer" onSubmit={event => { event.preventDefault(); send(); }}>
@@ -260,10 +319,13 @@ export function Workspace() {
         </footer>
         {(setupOpen || settingsOpen) && <SettingsDialog key={setupOpen ? "setup" : "settings"} settings={settings} setSettings={setSettings} theme={theme} setTheme={setTheme} target={target}
           close={() => { setSetupOpen(false); setSettingsOpen(false); }} startSetup={() => setSetupOpen(true)}
+          openPolicy={() => { setSettingsOpen(false); setPolicyOpen(true); }}
           setup={setupOpen ? { windows, select: setTarget, refresh: () => void refresh(), finish: () => {
             finishOnboarding(); setSetupOpen(false); setSettingsOpen(false);
           } } : undefined} />}
         {inspectionOpen && selected && <InspectionDialog key={target} target={target} title={selected.title} close={() => setInspectionOpen(false)} />}
+        {historyOpen && <HistoryDialog entries={audit} close={() => setHistoryOpen(false)} clear={() => setAudit([])} />}
+        {policyOpen && <PolicyDialog target={target} close={() => setPolicyOpen(false)} />}
       </>}
     </div>
   );

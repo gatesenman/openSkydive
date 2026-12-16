@@ -19,6 +19,11 @@ provider. The read-only MCP observation, when you start it, shares labels and
 geometry with the connected MCP client; that client can process or forward
 its results independently. API keys saved from Settings are stored via the
 OS keychain. Desktop preferences are stored in the WebView's local storage.
+The same local storage holds up to 100 action receipts: time, action verb,
+status, and opaque window and control identifiers. It does not hold the
+request, typed text, or a screenshot for replay; replay uses a new local
+observation and does not execute the action. You can clear this history in
+the app. Safety rules are stored locally by executable path and action verb.
 Development scripts can generate local logs and screenshots in their evidence
 directory. The app does not send product analytics by default.
 

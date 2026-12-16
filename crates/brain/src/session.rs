@@ -14,6 +14,7 @@ pub struct Receipt {
     pub status: Status,
 }
 
+#[derive(Clone)]
 pub struct Run {
     request: Request,
     history: Vec<Receipt>,
@@ -33,6 +34,29 @@ impl Run {
 
     pub fn completed(&self) -> usize {
         self.history.len()
+    }
+
+    pub fn request(&self) -> &Request {
+        &self.request
+    }
+
+    pub fn checkpoint(&self) -> Option<Self> {
+        (self.awaiting.is_none()
+            && self
+                .last_status
+                .is_none_or(|status| matches!(status, Status::Applied | Status::Verified))
+            && self.completed() < MAX_STEPS)
+            .then(|| self.clone())
+    }
+
+    pub fn require_confirmation(&mut self, pending: &mut Pending) -> Result<()> {
+        ensure!(
+            self.awaiting.as_ref() == Some(pending.proposal()),
+            "Confirmation policy does not match the pending step"
+        );
+        pending.proposal.needs_approval = true;
+        self.awaiting = Some(pending.proposal().clone());
+        Ok(())
     }
 
     pub async fn next(

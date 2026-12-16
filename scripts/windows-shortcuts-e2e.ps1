@@ -119,6 +119,9 @@ $document = Join-Path $Evidence "openskydive-shortcuts-$PID.txt"
 $log = Join-Path $Evidence 'v6-shortcut-mock.log'
 $errLog = Join-Path $Evidence 'v6-shortcut-mock-errors.log'
 $panelLog = Join-Path $Evidence 'shortcut-panel-errors.log'
+if ($Early -and $FinalScreenshots) {
+    $env:OPENSKYDIVE_TEST_POLICY_FILE = Join-Path $Evidence "shortcut-policy-$PID.json"
+}
 $env:OPENSKYDIVE_TEST_WAV = $wav
 $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $Evidence "shortcut-webview-$([guid]::NewGuid())"
 'Disposable shortcut test document' | Set-Content -LiteralPath $document
@@ -218,7 +221,7 @@ try {
     } else {
         Fill 'Base URL (optional)' 'http://127.0.0.1:8777/v1'
     }
-    if ($Qwen -or $ComputerUse) {
+    if ($Qwen -or $ComputerUse -or ($Early -and $FinalScreenshots)) {
         $share = Wait-For 'Share screenshots checkbox' {
             $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
                 Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::CheckBox -and
@@ -339,6 +342,56 @@ try {
     }
     if (-not (Select-String -LiteralPath $errLog -Pattern 'Mock STT:' -Quiet)) { throw 'No STT request' }
     Write-Host 'SendInput Ctrl+Space: held and released; WAV reached STT and Notepad action verified'
+    if ($Early -and $FinalScreenshots) {
+        Press 'Latency'
+        $null = Wait-For 'three latency samples' {
+            $samples = @($window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
+                Where-Object { $_.Current.Name -match '^[0-9]+ ms$' })
+            $samples.Count -ge 3
+        }
+        Save-FinalScreen 'latency'
+        Press 'Latency'
+        Write-Host 'Latency: speech-to-action, action-to-frame, and frame-to-planner timings displayed'
+        Press 'Action history'
+        $null = Wait-For 'verified history receipt' {
+            $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
+                Where-Object { $_.Current.Name -match '^type text.+verified$' } | Select-Object -First 1
+        }
+        Save-FinalScreen 'history'
+        Press 'Re-highlight target'
+        $null = Wait-For 'history replay accepted' { -not (Named $window 'Close history') }
+        if ([ShortcutWindow]::ReadEditor($editorControl) -ne 'WAV verified') { throw 'History replay changed the scratch document' }
+        Write-Host 'History: verified receipt shown; visual replay leaves the scratch document unchanged'
+        Press 'Settings'
+        Press 'Safety policy'
+        Pick 'Safety rule' 'Deny'
+        Press 'Save safety rule'
+        $null = Wait-For 'deny policy saved' { Named $window 'Safety rule saved.' }
+        Save-FinalScreen 'policy'
+        Press 'Done'
+        Fill 'Message' 'type stopped fixture'
+        Press 'Send message'
+        $null = Wait-For 'native policy denied action' { Named $window 'This action is denied by your safety policy.' }
+        if ([ShortcutWindow]::ReadEditor($editorControl) -ne 'WAV verified') { throw 'Denied action changed the scratch document' }
+        Press 'Settings'
+        Press 'Safety policy'
+        Pick 'Safety rule' 'Always ask'
+        Press 'Save safety rule'
+        $null = Wait-For 'always ask policy saved' { Named $window 'Safety rule saved.' }
+        Press 'Done'
+        Fill 'Message' 'type stopped fixture'
+        Press 'Send message'
+        $null = Wait-For 'policy promotes automatic action to approval' { Named $window 'Approve' }
+        Press 'Reject'
+        if ([ShortcutWindow]::ReadEditor($editorControl) -ne 'WAV verified') { throw 'Always-ask action ran without approval' }
+        Press 'Settings'
+        Press 'Safety policy'
+        Pick 'Safety rule' 'Auto when locally safe'
+        Press 'Save safety rule'
+        $null = Wait-For 'auto policy saved' { Named $window 'Safety rule saved.' }
+        Press 'Done'
+        Write-Host 'Policy: deny blocks Drive, always ask requires approval, and auto saves without weakening Background approval'
+    }
 
     Mode 'Background'
     foreach ($shortcut in @('Stop', 'Escape')) {
@@ -358,6 +411,14 @@ try {
         }
         if ([ShortcutWindow]::ReadEditor($editorControl) -ne 'WAV verified') { throw 'Stopped action changed the scratch document' }
         Write-Host "SendInput ${shortcut}: pending action revoked"
+        if ($shortcut -eq 'Stop' -and $Early -and $FinalScreenshots) {
+            $null = Wait-For 'resumable task' { Named $window 'Continue interrupted task' }
+            Press 'Continue interrupted task'
+            $null = Wait-For 'resumed task needs new approval' { Named $window 'Approve' }
+            if ([ShortcutWindow]::ReadEditor($editorControl) -ne 'WAV verified') { throw 'Continuing reused an old approval' }
+            Press 'Reject'
+            Write-Host 'Continue: replanned the interrupted task with a fresh approval and no automatic write'
+        }
     }
     Fill 'Message' 'type stopped fixture'
     Press 'Send message'
@@ -371,4 +432,8 @@ try {
     if ($talk -and -not $talk.HasExited) { $talk.WaitForExit() }
     $panel, $mock, $editor | Where-Object { $_ } | Stop-Process -ErrorAction SilentlyContinue
     Remove-Item Env:OPENSKYDIVE_TEST_WAV, Env:WEBVIEW2_USER_DATA_FOLDER -ErrorAction SilentlyContinue
+    if ($env:OPENSKYDIVE_TEST_POLICY_FILE) {
+        Remove-Item -LiteralPath $env:OPENSKYDIVE_TEST_POLICY_FILE -ErrorAction SilentlyContinue
+        Remove-Item Env:OPENSKYDIVE_TEST_POLICY_FILE
+    }
 }

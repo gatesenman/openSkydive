@@ -159,7 +159,10 @@ enum Signal {
 }
 
 #[derive(Default)]
-pub struct Voice(Mutex<Option<(u64, watch::Sender<Signal>)>>);
+pub struct Voice(
+    Mutex<Option<(u64, watch::Sender<Signal>)>>,
+    Mutex<Option<(u64, std::time::Instant)>>,
+);
 
 #[derive(Default)]
 pub struct Speaker {
@@ -295,6 +298,33 @@ impl Voice {
         if let Some((_, signal)) = self.0.lock().unwrap().take() {
             let _ = signal.send(Signal::Cancel);
         }
+        self.1.lock().unwrap().take();
+    }
+
+    pub fn take_speech_start(&self, id: u64) -> Option<std::time::Instant> {
+        let mut speech = self.1.lock().unwrap();
+        if speech.as_ref().is_some_and(|(capture, _)| *capture == id) {
+            speech.take().map(|(_, time)| time)
+        } else {
+            None
+        }
+    }
+
+    fn detect(&self, id: u64, endpoint: &mut Endpoint, bytes: &[u8]) -> bool {
+        let was_spoken = endpoint.spoken;
+        let ended = endpoint.push(bytes);
+        if !was_spoken
+            && endpoint.spoken
+            && self
+                .0
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|(capture, _)| *capture == id)
+        {
+            *self.1.lock().unwrap() = Some((id, std::time::Instant::now()));
+        }
+        ended
     }
 }
 
@@ -324,6 +354,7 @@ pub fn voice_start(
     if let Some((_, previous)) = current.replace((id, tx)) {
         let _ = previous.send(Signal::Cancel);
     }
+    state.1.lock().unwrap().take();
     drop(current);
     tauri::async_runtime::spawn(async move {
         let mut input_signal = signal.clone();
@@ -483,7 +514,7 @@ async fn capture_and_transcribe(
             !overflow.load(Ordering::Relaxed),
             "Microphone stream overran or stopped"
         );
-        let end = endpoint.push(&payload);
+        let end = app.state::<Voice>().detect(id, &mut endpoint, &payload);
         client.audio(&payload).await?;
         sent += 1;
         if end || sent == MAX_CHUNKS {
@@ -496,7 +527,7 @@ async fn capture_and_transcribe(
     drop(drop_stream);
     while sent < MAX_CHUNKS {
         let Ok(payload) = input.try_recv() else { break };
-        let end = endpoint.push(&payload);
+        let end = app.state::<Voice>().detect(id, &mut endpoint, &payload);
         client.audio(&payload).await?;
         sent += 1;
         if end {
@@ -547,8 +578,9 @@ async fn transcribe_fixture(
             _ = signal.wait_for(|value| *value != Signal::Listen) => break,
             _ = pace.tick() => {}
         }
+        let end = app.state::<Voice>().detect(id, &mut endpoint, frame);
         client.audio(frame).await?;
-        if endpoint.push(frame) {
+        if end {
             break;
         }
         if endpoint.spoken && (index + 1) % 65 == 0 {

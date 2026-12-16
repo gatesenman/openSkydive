@@ -3,11 +3,12 @@ import { Bot, LockKeyhole, Moon, Settings2, Shield, Sun, X } from "lucide-react"
 import { useEffect, useRef, useState } from "react";
 import { defaults, isLive, onboardingSteps, providers, type Provider, type Settings, type TargetWindow, type Theme } from "./workspace-state";
 
-export function SettingsDialog({ settings, setSettings, theme, setTheme, target, close, setup, startSetup }: {
+export function SettingsDialog({ settings, setSettings, theme, setTheme, target, close, setup, startSetup, openPolicy }: {
   settings: Settings; setSettings: (settings: Settings) => void;
   theme: Theme; setTheme: (theme: Theme) => void; target: string; close: () => void;
   setup?: { windows: TargetWindow[]; select: (id: string) => void; refresh: () => void; finish: () => void };
   startSetup: () => void;
+  openPolicy: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [secret, setSecret] = useState("");
@@ -97,7 +98,10 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, target,
             </div>
             {readiness && <div role="status"><p>{readiness.desktop}</p><p>{readiness.microphone}</p></div>}
             {remediation && <p role="status">{remediation}</p>}
-            {!setup && <button type="button" className="button secondary" onClick={startSetup}>Open setup wizard</button>}
+            {!setup && <div className="key-row">
+              <button type="button" className="button secondary" onClick={startSetup}>Open setup wizard</button>
+              <button type="button" className="button secondary" onClick={openPolicy}>Safety policy</button>
+            </div>}
           </section>
           {!setup && <section className="settings-section">
             <h3><Sun size={17} /> Appearance</h3>

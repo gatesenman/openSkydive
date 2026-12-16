@@ -3,6 +3,7 @@
 #[cfg(windows)]
 mod input_takeover;
 mod perception;
+mod policy;
 mod voice;
 
 use anyhow::{Context, Result};
@@ -24,7 +25,7 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Webview
 use tokio::sync::{mpsc, oneshot, watch};
 
 #[derive(Default)]
-struct Session(Mutex<Option<Arc<Task>>>, Mutex<()>);
+struct Session(Mutex<Option<Arc<Task>>>, Mutex<()>, Mutex<Option<Run>>);
 
 #[derive(Default)]
 struct OverlayReady {
@@ -51,6 +52,8 @@ struct Task {
     pending: Mutex<Option<PendingStep>>,
     companion: Mutex<Option<(String, oneshot::Sender<()>)>>,
     live_mute: Mutex<Option<watch::Sender<bool>>>,
+    speech_start: Mutex<Option<Instant>>,
+    checkpoint: Mutex<Option<Run>>,
 }
 
 struct PendingStep {
@@ -174,15 +177,28 @@ fn dismiss(app: &AppHandle) {
 }
 
 fn stop_current(app: &AppHandle) {
+    end_current(app, true);
+}
+
+fn end_current(app: &AppHandle, resumable: bool) {
     let state = app.state::<Session>();
-    if let Some(task) = state.0.lock().unwrap().take() {
+    let mut current = state.0.lock().unwrap();
+    let mut saved = state.2.lock().unwrap();
+    if let Some(task) = current.take() {
         task.cancel();
+        let checkpoint = task.checkpoint.lock().unwrap().take();
+        *saved = if resumable { checkpoint } else { None };
+    } else if !resumable {
+        *saved = None;
     }
+    let available = saved.is_some();
+    drop(saved);
+    drop(current);
     dismiss(app);
     app.state::<voice::Voice>().stop();
     app.state::<voice::Speaker>().stop();
     app.state::<Perception>().stop(None);
-    let _ = app.emit_to("main", "task-stopped", ());
+    let _ = app.emit_to("main", "task-stopped", available);
 }
 
 #[tauri::command]
@@ -222,6 +238,25 @@ fn trace_latency(stage: &str, started: Instant) {
     let _ = (stage, started);
 }
 
+#[derive(Clone, Serialize)]
+struct LatencySample {
+    stage: &'static str,
+    ms: u64,
+}
+
+fn report_latency(app: &AppHandle, stage: &'static str, start: Instant, end: Instant) {
+    if let Some(elapsed) = end.checked_duration_since(start) {
+        let _ = app.emit_to(
+            "main",
+            "task-latency",
+            LatencySample {
+                stage,
+                ms: elapsed.as_millis() as u64,
+            },
+        );
+    }
+}
+
 #[tauri::command]
 fn stop_watching(window: WebviewWindow, app: AppHandle, generation: u64) -> Result<(), String> {
     require_main(&window)?;
@@ -230,9 +265,9 @@ fn stop_watching(window: WebviewWindow, app: AppHandle, generation: u64) -> Resu
 }
 
 #[tauri::command]
-fn stop(window: WebviewWindow, app: AppHandle) -> Result<(), String> {
+fn stop(window: WebviewWindow, app: AppHandle, discard: Option<bool>) -> Result<(), String> {
     require_main(&window)?;
-    stop_current(&app);
+    end_current(&app, !discard.unwrap_or(false));
     Ok(())
 }
 
@@ -268,17 +303,69 @@ async fn propose(
     settings: Settings,
     live_mic: Option<bool>,
     listen_first: Option<bool>,
+    voice_capture: Option<u64>,
 ) -> Result<PresentedUpdate, String> {
     require_main(&window)?;
+    start_run(
+        app,
+        Run::new(request),
+        settings,
+        live_mic,
+        listen_first,
+        voice_capture,
+        false,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn continue_task(
+    window: WebviewWindow,
+    app: AppHandle,
+    settings: Settings,
+    target: String,
+) -> Result<PresentedUpdate, String> {
+    require_main(&window)?;
+    if settings.provider.is_live() {
+        return Err("Select a non-Live provider to continue this task.".into());
+    }
+    let run = {
+        let state = app.state::<Session>();
+        let mut saved = state.2.lock().unwrap();
+        if saved
+            .as_ref()
+            .is_none_or(|run| run.request().window != target)
+        {
+            return Err("Select the original target to continue the interrupted task.".into());
+        }
+        saved.take().expect("validated checkpoint")
+    };
+    start_run(app, run, settings, None, None, None, true).await
+}
+
+async fn start_run(
+    app: AppHandle,
+    run: Run,
+    settings: Settings,
+    live_mic: Option<bool>,
+    listen_first: Option<bool>,
+    voice_capture: Option<u64>,
+    resuming: bool,
+) -> Result<PresentedUpdate, String> {
     let task = Arc::new(Task::default());
+    *task.speech_start.lock().unwrap() =
+        voice_capture.and_then(|id| app.state::<voice::Voice>().take_speech_start(id));
     task.takeover.store(
         matches!(
-            request.mode,
+            run.request().mode,
             skydive_protocol::Mode::Drive | skydive_protocol::Mode::DryRun
         ),
         Ordering::Release,
     );
     let live = settings.provider.is_live();
+    if !live {
+        *task.checkpoint.lock().unwrap() = run.checkpoint();
+    }
     let muted = live.then(|| {
         let (tx, rx) = watch::channel(!live_mic.unwrap_or(false));
         *task.live_mute.lock().unwrap() = Some(tx);
@@ -287,6 +374,10 @@ async fn propose(
     {
         let state = app.state::<Session>();
         let mut current = state.0.lock().unwrap();
+        if resuming && current.is_some() {
+            return Err("Another task is already active".into());
+        }
+        state.2.lock().unwrap().take();
         if let Some(previous) = current.replace(task.clone()) {
             previous.cancel();
         }
@@ -294,7 +385,7 @@ async fn propose(
     }
     let share_image = settings.share_image && !matches!(settings.provider, Provider::Demo);
     let show_image = settings.show_image;
-    let target = request.window.clone();
+    let target = run.request().window.clone();
     let app_handle = app.clone();
     let active = task.clone();
     let observation = tauri::async_runtime::spawn_blocking(move || {
@@ -325,13 +416,13 @@ async fn propose(
                 .await
                 .map_err(error)?;
         }
-        start_live_screen(&task, &planner, request.window.clone());
+        start_live_screen(&task, &planner, run.request().window.clone());
     }
     advance(
         &app,
         &task,
         Flow {
-            run: Run::new(request),
+            run,
             planner,
             live,
             _audio: audio,
@@ -448,6 +539,14 @@ async fn advance(
     mut observation: Observation,
     status: Status,
 ) -> Result<PresentedUpdate, String> {
+    if !flow.live {
+        let mut checkpoint = task.checkpoint.lock().unwrap();
+        if !task.stopped.load(Ordering::SeqCst) {
+            *checkpoint = flow.run.checkpoint();
+        }
+    }
+    let frame_ready =
+        (flow.share_image && !flow.live && observation.jpeg.is_some()).then(Instant::now);
     let thumbnail = panel_thumbnail(&mut observation, flow.show_image, flow.share_image);
     if flow.live {
         observation.jpeg = None;
@@ -461,9 +560,15 @@ async fn advance(
         .await
         .unwrap_or(Ok(Step::Finished(Status::Stopped, None)))
         .map_err(error)?;
-    let pending = match next {
+    if !task.stopped.load(Ordering::SeqCst) {
+        if let Some(started) = frame_ready {
+            report_latency(app, "frame_to_model", started, Instant::now());
+        }
+    }
+    let mut pending = match next {
         Step::Proposal(pending) => pending,
         Step::Finished(status, note) => {
+            task.checkpoint.lock().unwrap().take();
             task.takeover.store(false, Ordering::Release);
             return Ok(PresentedUpdate::new(Update {
                 proposal: None,
@@ -473,6 +578,24 @@ async fn advance(
             }));
         }
     };
+    if !pending.proposal().mode.accepts_input()
+        || matches!(pending.proposal().action, Action::Highlight { .. })
+    {
+        task.checkpoint.lock().unwrap().take();
+    }
+    if pending.proposal().mode.accepts_input() {
+        match policy::for_action(app, &observation.window, &pending.proposal().action)
+            .map_err(error)?
+        {
+            policy::Choice::AlwaysAsk => {
+                flow.run.require_confirmation(&mut pending).map_err(error)?
+            }
+            policy::Choice::Deny => {
+                return Err("This action is denied by your safety policy.".into());
+            }
+            policy::Choice::Default | policy::Choice::Auto => {}
+        }
+    }
     let proposal = pending.proposal().clone();
     let element_label = proposal.action.element().and_then(|id| {
         observation.elements.iter().find(|e| e.id == id).map(|e| {
@@ -516,50 +639,18 @@ async fn advance(
         return Err("Task was stopped".into());
     }
     overlay.set_ignore_cursor_events(true).map_err(error)?;
-    let monitor = overlay
-        .monitor_from_point(f64::from(x), f64::from(y))
-        .map_err(error)?;
-    let panel = app
-        .get_webview_window("main")
-        .ok_or("Panel is unavailable")?;
-    let panel_position = panel.outer_position().map_err(error)?;
-    let panel_size = panel.outer_size().map_err(error)?;
-    let scale = monitor.as_ref().map_or(1.0, tauri::Monitor::scale_factor);
-    let work_right = monitor.as_ref().map(|monitor| {
-        let area = monitor.work_area();
-        f64::from(area.position.x) + f64::from(area.size.width)
-    });
-    let geometry = flight_geometry(
-        [x.into(), y.into(), rect.width.into(), rect.height.into()],
-        [
-            panel_position.x.into(),
-            panel_position.y.into(),
-            panel_size.width.into(),
-            panel_size.height.into(),
-        ],
-        scale,
-        work_right,
-    );
-    overlay.set_position(geometry.position).map_err(error)?;
-    overlay.set_size(geometry.size).map_err(error)?;
+    let geometry = scene_geometry(app, &overlay, x, y, rect)?;
     let executable =
         proposal.mode.accepts_input() && !matches!(proposal.action, Action::Highlight { .. });
     let (arrived, arrival) = oneshot::channel();
     *task.companion.lock().unwrap() = executable.then(|| (proposal.id.clone(), arrived));
-    overlay.show().map_err(error)?;
-    app.emit_to(
-        "overlay",
-        "highlight",
-        SceneHighlight {
-            id: &proposal.id,
-            intent: proposal.action.intent(),
-            rect: geometry.rect,
-            panel: geometry.panel,
-            path: geometry.path,
-            label_left: geometry.label_left,
-        },
-    )
-    .map_err(error)?;
+    show_scene(
+        &overlay,
+        geometry,
+        &proposal.id,
+        proposal.action.intent(),
+        false,
+    )?;
     let approval_deadline_ms = proposal.needs_approval.then(|| {
         let remaining = pending.remaining(Instant::now());
         std::time::SystemTime::now()
@@ -588,6 +679,66 @@ async fn advance(
     Ok(presented)
 }
 
+fn scene_geometry(
+    app: &AppHandle,
+    overlay: &WebviewWindow,
+    x: i32,
+    y: i32,
+    rect: skydive_protocol::Rect,
+) -> Result<FlightGeometry, String> {
+    let monitor = overlay
+        .monitor_from_point(f64::from(x), f64::from(y))
+        .map_err(error)?;
+    let panel = app
+        .get_webview_window("main")
+        .ok_or("Panel is unavailable")?;
+    let panel_position = panel.outer_position().map_err(error)?;
+    let panel_size = panel.outer_size().map_err(error)?;
+    let scale = monitor.as_ref().map_or(1.0, tauri::Monitor::scale_factor);
+    let work_right = monitor.as_ref().map(|monitor| {
+        let area = monitor.work_area();
+        f64::from(area.position.x) + f64::from(area.size.width)
+    });
+    Ok(flight_geometry(
+        [x.into(), y.into(), rect.width.into(), rect.height.into()],
+        [
+            panel_position.x.into(),
+            panel_position.y.into(),
+            panel_size.width.into(),
+            panel_size.height.into(),
+        ],
+        scale,
+        work_right,
+    ))
+}
+
+fn show_scene(
+    overlay: &WebviewWindow,
+    geometry: FlightGeometry,
+    id: &str,
+    intent: &str,
+    replay: bool,
+) -> Result<(), String> {
+    overlay.set_position(geometry.position).map_err(error)?;
+    overlay.set_size(geometry.size).map_err(error)?;
+    overlay.show().map_err(error)?;
+    overlay
+        .emit_to(
+            "overlay",
+            "highlight",
+            SceneHighlight {
+                id,
+                intent,
+                rect: geometry.rect,
+                panel: geometry.panel,
+                path: geometry.path,
+                label_left: geometry.label_left,
+                replay,
+            },
+        )
+        .map_err(error)
+}
+
 #[derive(Clone, Serialize)]
 struct SceneHighlight<'a> {
     id: &'a str,
@@ -596,6 +747,56 @@ struct SceneHighlight<'a> {
     panel: [f64; 4],
     path: [[f64; 2]; 3],
     label_left: bool,
+    replay: bool,
+}
+
+#[tauri::command]
+async fn replay_highlight(
+    window: WebviewWindow,
+    app: AppHandle,
+    target: String,
+    element: String,
+) -> Result<(), String> {
+    require_main(&window)?;
+    let (rect, (x, y)) = tauri::async_runtime::spawn_blocking(move || -> Result<_> {
+        let observation = Native.observe(&target, false)?;
+        let rect = observation
+            .elements
+            .into_iter()
+            .find(|node| node.id == element)
+            .context("Historical control is no longer visible")?
+            .rect;
+        Ok((rect, Native.screen_position(&target, rect)?))
+    })
+    .await
+    .map_err(error)?
+    .map_err(error)?;
+    let overlay = app
+        .get_webview_window("overlay")
+        .ok_or("Highlight window is unavailable")?;
+    overlay.show().map_err(error)?;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        app.state::<OverlayReady>().wait(),
+    )
+    .await
+    .map_err(|_| "Companion overlay is not ready")?;
+    let state = app.state::<Session>();
+    let active = state.0.lock().unwrap();
+    if active
+        .as_ref()
+        .is_some_and(|task| task.pending.lock().unwrap().is_some())
+    {
+        return Err("Finish the current action before replaying history".into());
+    }
+    let geometry = scene_geometry(&app, &overlay, x, y, rect)?;
+    show_scene(
+        &overlay,
+        geometry,
+        &uuid::Uuid::new_v4().to_string(),
+        "Action history",
+        true,
+    )
 }
 
 struct FlightGeometry {
@@ -721,6 +922,7 @@ fn reject(window: WebviewWindow, app: AppHandle, id: String) -> Result<(), Strin
         pending, mut flow, ..
     } = take_pending(&task, &id)?;
     flow.run.deny(pending).map_err(error)?;
+    task.checkpoint.lock().unwrap().take();
     task.takeover.store(false, Ordering::Release);
     dismiss(&app);
     Ok(())
@@ -790,10 +992,23 @@ async fn execute_step(
         tauri::async_runtime::spawn_blocking(move || -> Result<_> {
             let state = app_handle.state::<Session>();
             let _execution = state.1.lock().unwrap();
+            let mut checkpoint = active.checkpoint.lock().unwrap();
             if active.stopped.load(Ordering::SeqCst) {
                 return Ok((flow, Status::Stopped, None, None));
             }
+            checkpoint.take();
+            drop(checkpoint);
             let gate_started = Instant::now();
+            let policy =
+                policy::for_action(&app_handle, &observation.window, &pending.proposal().action)?;
+            anyhow::ensure!(
+                policy != policy::Choice::Deny,
+                "This action is denied by your safety policy."
+            );
+            anyhow::ensure!(
+                confirmed || policy != policy::Choice::AlwaysAsk,
+                "Your safety policy now requires confirmation. Request a fresh proposal."
+            );
             let approval = if confirmed {
                 pending.approve(&id, gate_started)?
             } else {
@@ -802,15 +1017,34 @@ async fn execute_step(
             trace_latency("local_gate", gate_started);
             let execution_started = Instant::now();
             let mut fresh = Native.apply(&approval, &observation, &active.stopped)?;
+            if let Some(started) = active.speech_start.lock().unwrap().take() {
+                report_latency(&app_handle, "speech_to_action", started, execution_started);
+            }
             trace_latency("native_execute_and_observe", execution_started);
             let status = flow.run.record(approval, &fresh)?;
+            if !flow.live {
+                let mut checkpoint = active.checkpoint.lock().unwrap();
+                if !active.stopped.load(Ordering::SeqCst) {
+                    *checkpoint = flow.run.checkpoint();
+                }
+            }
             let mut warning = None;
             if !active.stopped.load(Ordering::SeqCst)
                 && (flow.show_image || flow.share_image)
                 && matches!(status, Status::Applied | Status::Verified)
             {
                 match observe_for_panel(&fresh.window, flow.show_image, flow.share_image) {
-                    Ok(with_image) => fresh = with_image,
+                    Ok(with_image) => {
+                        if with_image.jpeg.is_some() {
+                            report_latency(
+                                &app_handle,
+                                "action_to_frame",
+                                execution_started,
+                                Instant::now(),
+                            );
+                        }
+                        fresh = with_image;
+                    }
                     Err(err) => warning = Some(err.to_string()),
                 }
                 trace_latency(
@@ -974,6 +1208,7 @@ fn main() {
         .manage(Session::default())
         .manage(OverlayReady::default())
         .manage(Perception::default())
+        .manage(policy::Policy::default())
         .manage(voice::Voice::default())
         .manage(voice::Speaker::default())
         .on_window_event(|window, event| {
@@ -1002,7 +1237,7 @@ fn main() {
                             panel_size.height.into(),
                         ],
                     );
-                    let _ = overlay.emit("outline-mask", mask);
+                    let _ = overlay.emit_to("overlay", "outline-mask", mask);
                 }
             }
         })
@@ -1011,6 +1246,7 @@ fn main() {
             save_key,
             stop,
             propose,
+            continue_task,
             approve,
             execute_automatic,
             live_mute,
@@ -1022,6 +1258,9 @@ fn main() {
             reject,
             reobserve,
             inspect_target,
+            replay_highlight,
+            policy::application_policy,
+            policy::set_application_policy,
             check_microphone,
             open_microphone_privacy,
             start_watching,

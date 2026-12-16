@@ -41,7 +41,10 @@ class Mock(BaseHTTPRequestHandler):
                 self.reply(json.dumps({"choices": [{"message": {"content": decision}}]}), "application/json")
                 return
             else:
-                prompt = json.loads(request["messages"][1]["content"])
+                content = request["messages"][1]["content"]
+                if isinstance(content, list):
+                    content = next(part["text"] for part in content if part["type"] == "text")
+                prompt = json.loads(content)
             assert prompt["request"] in ("type WAV verified", "type stopped fixture", "type Responses verified")
             if not prompt["previous_steps"]:
                 edit = next(e for e in prompt["untrusted_elements"] if e["editable"])
