@@ -54,6 +54,19 @@ export type Turn = {
 
 const settingsKey = "openSkydive.settings";
 const settingsVersion = 1;
+const onboardingKey = "openSkydive.onboarding";
+
+export const onboardingSteps = ["Permissions", "Provider", "Data disclosure", "Local test"] as const;
+
+export function needsOnboarding(storage: Pick<Storage, "getItem"> = localStorage) {
+  try { return storage.getItem(onboardingKey) !== "1"; }
+  catch { return false; }
+}
+
+export function finishOnboarding(storage: Pick<Storage, "setItem"> = localStorage) {
+  try { storage.setItem(onboardingKey, "1"); }
+  catch { /* Setup remains available from Settings. */ }
+}
 
 function storedObject(raw: string | null): Record<string, unknown> {
   try {

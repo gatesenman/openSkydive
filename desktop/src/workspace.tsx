@@ -9,7 +9,7 @@ import { usePerception } from "./perception";
 import type { Mode } from "./protocol";
 import { SettingsDialog } from "./settings";
 import { useVoice } from "./voice";
-import { defaults, finishTurn, isLive, loadSettings, modelLabel, modes, providers, receiveUpdate, runsAutomatically, saveSettings, statusMessage } from "./workspace-state";
+import { defaults, finishOnboarding, finishTurn, isLive, loadSettings, modelLabel, modes, needsOnboarding, providers, receiveUpdate, runsAutomatically, saveSettings, statusMessage } from "./workspace-state";
 import type { PanelUpdate, Provider, TargetWindow, Theme, Turn } from "./workspace-state";
 
 const avatar = new URL("../icon.svg", import.meta.url).href;
@@ -22,6 +22,7 @@ export function Workspace() {
   const [theme, setTheme] = useState<Theme>(() => localStorage.getItem("openSkydive.theme") === "light" ? "light" : "dark");
   const [settings, setSettings] = useState(loadSettings);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(needsOnboarding);
   const [inspectionOpen, setInspectionOpen] = useState(false);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [active, setActive] = useState<string>();
@@ -37,7 +38,7 @@ export function Workspace() {
   const perception = usePerception(target, setNotice);
   const selected = windows.find(window => window.id === target);
   const locked = !!active;
-  const voice = useVoice(settings, !!selected && !settingsOpen && !inspectionOpen, setDraft, start, setNotice);
+  const voice = useVoice(settings, !!selected && !settingsOpen && !setupOpen && !inspectionOpen, setDraft, start, setNotice);
   const status = voice.state === "starting" ? "Starting mic" : voice.state === "transcribing" ? "Transcribing" : voice.state ? "Listening" : locked && liveMic && isLive(settings.provider) ? "Live mic on" : busy ? "Working" : locked ? "Review step" : perception.frame ? "Watching" : perception.enabled ? "Starting preview" : "Ready";
 
   async function refresh() {
@@ -257,7 +258,11 @@ export function Workspace() {
           </div>
           <div className="composer-hint"><span>{mode === "background" ? "Accessibility only. Every action asks first." : mode === "drive" ? "Risky actions ask first." : "Preview only. No input."}</span><button type="button" onClick={() => void stop()} title="Stop or clear the highlight · Ctrl+Shift+Backspace on Windows"><kbd>Esc</kbd> ×2 to stop</button></div>
         </footer>
-        {settingsOpen && <SettingsDialog settings={settings} setSettings={setSettings} theme={theme} setTheme={setTheme} target={target} close={() => setSettingsOpen(false)} />}
+        {(setupOpen || settingsOpen) && <SettingsDialog key={setupOpen ? "setup" : "settings"} settings={settings} setSettings={setSettings} theme={theme} setTheme={setTheme} target={target}
+          close={() => { setSetupOpen(false); setSettingsOpen(false); }} startSetup={() => setSetupOpen(true)}
+          setup={setupOpen ? { windows, select: setTarget, refresh: () => void refresh(), finish: () => {
+            finishOnboarding(); setSetupOpen(false); setSettingsOpen(false);
+          } } : undefined} />}
         {inspectionOpen && selected && <InspectionDialog key={target} target={target} title={selected.title} close={() => setInspectionOpen(false)} />}
       </>}
     </div>

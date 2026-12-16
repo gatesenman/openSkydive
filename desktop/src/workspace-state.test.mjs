@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { decodeSettings, defaults, saveSettings } from "./workspace-state.ts";
+import { decodeSettings, defaults, finishOnboarding, needsOnboarding, onboardingSteps, saveSettings } from "./workspace-state.ts";
 
 test("reads legacy settings and migrates them to version 1 without storing extra fields", () => {
   let raw = JSON.stringify({ ...defaults, provider: "gemini_live", endpoint: "wss://example.invalid", key: "test-only" });
@@ -11,6 +11,18 @@ test("reads legacy settings and migrates them to version 1 without storing extra
   saveSettings(settings, { getItem: () => raw, setItem: (_key, value) => { raw = value; } });
   assert.deepEqual(JSON.parse(raw), { version: 1, settings });
   assert.deepEqual(decodeSettings(raw), settings);
+});
+
+test("first-run setup is remembered separately from provider preferences", () => {
+  const entries = new Map();
+  const storage = { getItem: key => entries.get(key) ?? null, setItem: (key, value) => entries.set(key, value) };
+  assert.equal(needsOnboarding(storage), true);
+  assert.deepEqual(onboardingSteps, ["Permissions", "Provider", "Data disclosure", "Local test"]);
+  saveSettings(defaults, storage);
+  assert.equal(needsOnboarding(storage), true);
+  finishOnboarding(storage);
+  assert.equal(needsOnboarding(storage), false);
+  assert.deepEqual(decodeSettings(storage.getItem("openSkydive.settings")), defaults);
 });
 
 test("invalid values do not opt into media or replace a future version", () => {

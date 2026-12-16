@@ -29,7 +29,7 @@ button, select, textarea, input { outline: none; }
   border: 1px solid var(--line); border-radius: 23px; overflow: hidden;
   background: radial-gradient(ellipse at 10% 0%, color-mix(in srgb, var(--accent), transparent 82%), transparent 53%),
     radial-gradient(ellipse at 98% 95%, color-mix(in srgb, var(--good), transparent 92%), transparent 53%),
-    color-mix(in srgb, var(--base), transparent 7%);
+    var(--base);
   box-shadow: 0 5px 14px #130c2a53, inset 0 1px 0 #ffffff19;
   backdrop-filter: blur(25px);
 }

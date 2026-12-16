@@ -1,11 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { Bot, LockKeyhole, Moon, Settings2, Shield, Sun, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { defaults, isLive, providers, type Provider, type Settings, type Theme } from "./workspace-state";
+import { defaults, isLive, onboardingSteps, providers, type Provider, type Settings, type TargetWindow, type Theme } from "./workspace-state";
 
-export function SettingsDialog({ settings, setSettings, theme, setTheme, target, close }: {
+export function SettingsDialog({ settings, setSettings, theme, setTheme, target, close, setup, startSetup }: {
   settings: Settings; setSettings: (settings: Settings) => void;
   theme: Theme; setTheme: (theme: Theme) => void; target: string; close: () => void;
+  setup?: { windows: TargetWindow[]; select: (id: string) => void; refresh: () => void; finish: () => void };
+  startSetup: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [secret, setSecret] = useState("");
@@ -14,6 +16,10 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, target,
   const [readiness, setReadiness] = useState<{ desktop: string; microphone: string }>();
   const [checking, setChecking] = useState(false);
   const [remediation, setRemediation] = useState("");
+  const [step, setStep] = useState(0);
+  const [localTest, setLocalTest] = useState<{ target: string; message: string }>();
+  const [testing, setTesting] = useState(false);
+  const show = (index: number) => !setup || step === index;
 
   useEffect(() => { dialog.current?.showModal(); }, []);
 
@@ -46,19 +52,42 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, target,
     setChecking(false);
   }
 
+  async function testLocally() {
+    setTesting(true);
+    try {
+      const count = await invoke<number>("reobserve", { target });
+      setLocalTest({ target, message: `Local test complete: ${count} accessible elements found. No input or provider request was sent.` });
+    } catch {
+      setLocalTest({ target, message: "Local test could not read the window. Restore or select another window and try again." });
+    } finally { setTesting(false); }
+  }
+
   return (
     <dialog ref={dialog} className="settings-dialog" aria-labelledby="settings-title" onCancel={event => { event.preventDefault(); close(); }}
       onClick={event => { if (event.target === event.currentTarget) close(); }}>
       <div className="settings-inner">
         <header className="settings-header">
           <div className="settings-icon"><Settings2 size={20} /></div>
-          <div className="grow"><h2 id="settings-title">Settings</h2><p>Make this workspace yours.</p></div>
-          <button type="button" className="icon-button" aria-label="Close settings" onClick={close}><X size={19} /></button>
+          <div className="grow"><h2 id="settings-title">{setup ? "Set up openSkydive" : "Settings"}</h2>
+            <p>{setup ? `Step ${step + 1} of ${onboardingSteps.length}: ${onboardingSteps[step]}` : "Make this workspace yours."}</p>
+          </div>
+          <button type="button" className="icon-button" aria-label={setup ? "Set up later" : "Close settings"} onClick={close}><X size={19} /></button>
         </header>
         <div className="settings-body">
-          <section className="settings-section">
+          <section className="settings-section" hidden={!show(0)}>
             <h3>Setup and permissions</h3>
             <p>Start with Offline demo, select a window, and try Guide or Dry-run before enabling actions. Voice and provider sharing are optional.</p>
+            {setup && <div className="grid gap-2">
+              <label htmlFor="setup-target">Setup target</label>
+              <select className="field" id="setup-target" value={target} onChange={event => {
+                setReadiness(undefined);
+                setup.select(event.target.value);
+              }}>
+                <option value="">Choose a window</option>
+                {setup.windows.map(window => <option key={window.id} value={window.id}>{window.title}</option>)}
+              </select>
+              <button type="button" className="button secondary justify-self-start" onClick={setup.refresh}>Refresh windows</button>
+            </div>}
             <div className="flex flex-wrap gap-2">
               <button type="button" className="button secondary" disabled={checking} onClick={() => void checkReadiness()}>Check readiness</button>
               <button type="button" className="button secondary" onClick={() => {
@@ -68,8 +97,9 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, target,
             </div>
             {readiness && <div role="status"><p>{readiness.desktop}</p><p>{readiness.microphone}</p></div>}
             {remediation && <p role="status">{remediation}</p>}
+            {!setup && <button type="button" className="button secondary" onClick={startSetup}>Open setup wizard</button>}
           </section>
-          <section className="settings-section">
+          {!setup && <section className="settings-section">
             <h3><Sun size={17} /> Appearance</h3>
             <div className="theme-options" role="group" aria-label="Theme">
               {([[Moon, "dark", "Dark"], [Sun, "light", "Light"]] as const).map(([Icon, value, label]) =>
@@ -78,8 +108,8 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, target,
                 </button>,
               )}
             </div>
-          </section>
-          <section className="settings-section">
+          </section>}
+          <section className="settings-section" hidden={!show(1)}>
             <h3><Bot size={17} /> Model provider</h3>
             <fieldset disabled={saving} className="grid gap-3">
               <label htmlFor="provider">Provider</label>
@@ -106,7 +136,7 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, target,
               </>}
             </fieldset>
           </section>
-          <section className="settings-section">
+          <section className="settings-section" hidden={!show(2)}>
             <h3><Shield size={17} /> Privacy</h3>
             <label className="switch-row"><span><strong>Show observation thumbnails</strong><small>Capture the selected window for this chat. Images aren’t saved to history.</small></span>
               <input type="checkbox" checked={settings.show_image} onChange={event => setSettings({ ...settings, show_image: event.target.checked })} />
@@ -124,7 +154,14 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, target,
             {isLive(settings.provider) && <p>Unmuting the mic during a Live task streams audio to the configured provider. Local preview and local speech do not send images or audio.</p>}
             <p>API keys are stored in the OS keychain and used to authenticate requests to the configured endpoint.</p>
           </section>
-          <section className="settings-section">
+          {setup && step === 3 && <section className="settings-section">
+            <h3>Test your selected window</h3>
+            <p>This test reads accessibility metadata locally. It does not capture screenshots, send input, or validate a provider key.</p>
+            <button type="button" className="button secondary" disabled={!target || testing} onClick={() => void testLocally()}>Run local test</button>
+            {!target && <p>Go back to Permissions to select a window, or finish setup and test later.</p>}
+            {localTest?.target === target && <p role="status">{localTest.message}</p>}
+          </section>}
+          {!setup && <section className="settings-section">
             <h3>Voice</h3>
             <p>Hold Ctrl+Space on Windows or hold the microphone button. Audio is sent to the selected OpenAI-compatible endpoint while you speak; short pauses and release end capture.</p>
             <label htmlFor="spoken-reply">Spoken replies</label>
@@ -134,9 +171,15 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, target,
               <option value="local">Local · Windows speech</option>
               {settings.provider === "open_ai" && <option value="provider">OpenAI-compatible speech provider</option>}
             </select>
-          </section>
+          </section>}
         </div>
-        <footer className="settings-footer"><span>Preferences are saved on this device.</span><button type="button" className="button primary" onClick={close}>Done</button></footer>
+        <footer className="settings-footer">{setup ? <>
+          <button type="button" className="button secondary" disabled={step === 0 || saving || testing} onClick={() => setStep(step - 1)}>Back</button>
+          <button type="button" className="button primary" disabled={saving || checking || testing}
+            onClick={step === onboardingSteps.length - 1 ? setup.finish : () => setStep(step + 1)}>
+            {step === onboardingSteps.length - 1 ? "Finish setup" : "Continue"}
+          </button>
+        </> : <><span>Preferences are saved on this device.</span><button type="button" className="button primary" onClick={close}>Done</button></>}</footer>
       </div>
     </dialog>
   );

@@ -1,8 +1,9 @@
-param([string]$Evidence = (Join-Path $HOME 'e2e-evidence'), [switch]$Early, [switch]$Responses, [switch]$Qwen, [switch]$ComputerUse, [switch]$Inspection)
+param([string]$Evidence = (Join-Path $HOME 'e2e-evidence'), [switch]$Early, [switch]$Responses, [switch]$Qwen, [switch]$ComputerUse, [switch]$Inspection, [switch]$Onboarding, [switch]$FinalScreenshots)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root 'target/debug/openskydive-desktop.exe'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+if ($FinalScreenshots) { Add-Type -AssemblyName System.Drawing }
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -40,6 +41,22 @@ function Named($Scope, $Name, $Type) {
         $condition = [Windows.Automation.AndCondition]::new($condition, $typeCondition)
     }
     $Scope.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+}
+
+function Save-FinalScreen($Name) {
+    if (-not $FinalScreenshots) { return }
+    Start-Sleep -Milliseconds 300
+    $rect = $window.Current.BoundingRectangle
+    $size = [Drawing.Size]::new([int]$rect.Width, [int]$rect.Height)
+    $image = [Drawing.Bitmap]::new($size.Width, $size.Height)
+    $graphics = [Drawing.Graphics]::FromImage($image)
+    try {
+        $graphics.CopyFromScreen([int]$rect.X, [int]$rect.Y, 0, 0, $size)
+        $image.Save((Join-Path $Evidence "final-$Name.png"), [Drawing.Imaging.ImageFormat]::Png)
+    } finally {
+        $graphics.Dispose()
+        $image.Dispose()
+    }
 }
 
 function Press($Name) {
@@ -131,6 +148,40 @@ try {
     }
     $hwnd = [IntPtr]$window.Current.NativeWindowHandle
     $null = Wait-For 'panel visibly initialized' { [ShortcutWindow]::IsWindowVisible($hwnd) }
+    $null = Wait-For 'panel setup or workspace' { (Named $window 'Set up later') -or (Named $window 'Settings') }
+    if ($Onboarding) {
+        $null = Wait-For 'first-run setup' { Named $window 'Set up openSkydive' }
+        Pick 'Setup target' $editor.MainWindowTitle -Refresh
+        Press 'Check readiness'
+        $null = Wait-For 'selected-window setup readiness' {
+            $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
+                Where-Object { $_.Current.Name -like 'Desktop access ready:*' } | Select-Object -First 1
+        }
+        Save-FinalScreen 'onboarding'
+        Press 'Continue'
+        $null = Wait-For 'provider step' { Named $window 'Provider' ([Windows.Automation.ControlType]::ComboBox) }
+        Press 'Continue'
+        $null = Wait-For 'disclosure step' { Named $window 'What leaves this device' }
+        Press 'Continue'
+        Press 'Run local test'
+        $null = Wait-For 'local setup test completed' {
+            $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
+                Where-Object { $_.Current.Name -like 'Local test complete:*' } | Select-Object -First 1
+        }
+        Press 'Finish setup'
+        $null = Wait-For 'onboarding finished' { -not (Named $window 'Set up later') -and (Named $window 'Settings') }
+        Write-Host 'Onboarding: selected-window readiness, provider, disclosure, and local test completed'
+        Save-FinalScreen 'floating'
+        Press 'Switch to mini mode'
+        $null = Wait-For 'mini panel' { Named $window 'Expand from mini mode' }
+        Save-FinalScreen 'mini'
+        Press 'Expand from mini mode'
+        Press 'Settings'
+        $null = Wait-For 'settings visible' { Named $window 'Close settings' }
+        Save-FinalScreen 'settings'
+        return
+    }
+    if (Named $window 'Set up later') { Press 'Set up later' }
     if ($Early) {
         & "$PSScriptRoot/windows-sendinput.ps1"
     } else {
@@ -149,6 +200,7 @@ try {
                 Where-Object { $_.Current.Name -match '^[1-9][0-9]* accessible elements' } | Select-Object -First 1
         }
         if (Named $window 'Disposable shortcut test document') { throw 'Inspection exposed the editor value' }
+        Save-FinalScreen 'inspector'
         Press 'Refresh inspection'
         Press 'Close inspection'
         $null = Wait-For 'inspection closed' { -not (Named $window 'Inspect selected window') }
@@ -299,6 +351,7 @@ try {
                 Select-Object -First 1
         }
         Write-Host 'Approval countdown: visible while confirmation is pending'
+        if ($shortcut -eq 'Stop') { Save-FinalScreen 'approval' }
         & "$PSScriptRoot/windows-sendinput.ps1" $shortcut
         $null = Wait-For 'approval revoked and task marked stopped' {
             -not (Named $window 'Approve') -and (Named $window 'Stopped. Any completed action is not undone.')
