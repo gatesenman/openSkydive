@@ -3,6 +3,8 @@ use skydive_brain::{DecisionBackend, Demo, plan};
 use skydive_platform::{Native, Platform};
 use skydive_protocol::{Element, Mode, Observation, Rect, Request};
 
+mod mcp;
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -105,8 +107,12 @@ async fn main() -> Result<()> {
             println!("{}", backend.assess(&args[4], &key).await?);
             Ok(())
         }
+        Some("mcp") if args.len() == 4 && args[1] == "--stdio" && args[2] == "--window" => {
+            let window = value(&mut args[3..].iter(), "--window")?;
+            mcp::serve(&Native, window)
+        }
         _ => bail!(
-            "Usage: openskydive doctor | demo [request] | windows | inspect --window ID | run --window ID --text TEXT [--dry-run] [--quiet] | bench capture --window ID [--samples N] | decide --backend openai|jev --text TEXT"
+            "Usage: openskydive doctor | demo [request] | windows | inspect --window ID | run --window ID --text TEXT [--dry-run] [--quiet] | bench capture --window ID [--samples N] | decide --backend openai|jev --text TEXT | mcp --stdio --window ID"
         ),
     }
 }

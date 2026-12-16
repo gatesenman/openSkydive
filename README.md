@@ -80,6 +80,10 @@ For a standalone assessment, run `openskydive decide --backend openai --text "ev
 or use `--backend jev`. Set `OPENAI_API_KEY` or `TYPESAFE_API_KEY`, respectively.
 Only the supplied text is sent; the returned probabilities never authorize an action.
 
+A local MCP client can launch `openskydive mcp --stdio --window ID` using a
+target ID from `openskydive windows`. It can read accessibility labels and geometry
+from that window, but not screenshots or edit values, and cannot send input.
+
 ## Windows shortcuts and verification
 
 | Shortcut | Effect |
