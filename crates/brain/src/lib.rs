@@ -2,6 +2,7 @@ mod decisions;
 pub use decisions::DecisionBackend;
 mod planner;
 pub use planner::{Candidate, Demo, HttpPlanner, Planner, Vendor};
+pub mod pointer;
 mod session;
 pub use session::{MAX_STEPS, Receipt, Run, Step};
 

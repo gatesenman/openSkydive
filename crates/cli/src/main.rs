@@ -111,8 +111,14 @@ async fn main() -> Result<()> {
             let window = value(&mut args[3..].iter(), "--window")?;
             mcp::serve(&Native, window)
         }
+        Some("point") if args.len() == 5 && args[1] == "--window" && args[3] == "--label" => {
+            let observation = Native.observe(&args[2], false)?;
+            let preview = skydive_brain::pointer::point(&args[4], &observation, None)?;
+            println!("{}", serde_json::to_string_pretty(preview.proposal())?);
+            Ok(())
+        }
         _ => bail!(
-            "Usage: openskydive doctor | demo [request] | windows | inspect --window ID | run --window ID --text TEXT [--dry-run] [--quiet] | bench capture --window ID [--samples N] | decide --backend openai|jev --text TEXT | mcp --stdio --window ID"
+            "Usage: openskydive doctor | demo [request] | windows | inspect --window ID | run --window ID --text TEXT [--dry-run] [--quiet] | bench capture --window ID [--samples N] | decide --backend openai|jev --text TEXT | mcp --stdio --window ID | point --window ID --label LABEL"
         ),
     }
 }
