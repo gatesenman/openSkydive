@@ -480,6 +480,19 @@ async fn advance(
         .map_err(error)?
         .map_err(error)?;
     let overlay_ready = app.state::<OverlayReady>();
+    let state = app.state::<Session>();
+    let overlay = app
+        .get_webview_window("overlay")
+        .ok_or("Highlight window is unavailable")?;
+    if !overlay_ready.ready.load(Ordering::Acquire) {
+        let session = state.0.lock().unwrap();
+        if task.stopped.load(Ordering::SeqCst)
+            || session.as_ref().is_none_or(|s| !Arc::ptr_eq(s, task))
+        {
+            return Err("Task was stopped".into());
+        }
+        overlay.show().map_err(error)?;
+    }
     task.until_cancelled(tokio::time::timeout(
         std::time::Duration::from_secs(2),
         overlay_ready.wait(),
@@ -487,15 +500,11 @@ async fn advance(
     .await
     .ok_or("Task was stopped")?
     .map_err(|_| "Companion overlay is not ready")?;
-    let state = app.state::<Session>();
     let session = state.0.lock().unwrap();
     if task.stopped.load(Ordering::SeqCst) || session.as_ref().is_none_or(|s| !Arc::ptr_eq(s, task))
     {
         return Err("Task was stopped".into());
     }
-    let overlay = app
-        .get_webview_window("overlay")
-        .ok_or("Highlight window is unavailable")?;
     overlay.set_ignore_cursor_events(true).map_err(error)?;
     let monitor = overlay
         .monitor_from_point(f64::from(x), f64::from(y))
