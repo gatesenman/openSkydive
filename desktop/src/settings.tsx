@@ -5,6 +5,8 @@ import { useTranslation } from "./i18n";
 import { resolveLanguage, type LanguagePreference } from "./locale";
 import { defaults, isLive, onboardingSteps, providers, type Provider, type Settings, type TargetWindow, type Theme } from "./workspace-state";
 
+const avatar = new URL("../icon.svg", import.meta.url).href;
+
 export function SettingsDialog({ settings, setSettings, theme, setTheme, target, close, setup, startSetup, openPolicy }: {
   settings: Settings; setSettings: (settings: Settings) => void;
   theme: Theme; setTheme: (theme: Theme) => void; target: string; close: () => void;
@@ -71,7 +73,7 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, target,
       onClick={event => { if (event.target === event.currentTarget) close(); }}>
       <div className="settings-inner">
         <header className="settings-header">
-          <div className="settings-icon"><Settings2 size={20} /></div>
+          <div className="settings-icon">{setup ? <img src={avatar} alt="" width={29} height={29} /> : <Settings2 size={20} />}</div>
           <div className="grow"><h2 id="settings-title">{setup ? t("Set up openSkydive") : t("Settings")}</h2>
             <p>{setup ? t("Step {number} of {total}: {title}", { number: step + 1, total: onboardingSteps.length, title: t(onboardingSteps[step]) }) : t("Make this workspace yours.")}</p>
           </div>
