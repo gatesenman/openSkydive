@@ -1,12 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
-import { usesCompatibleSpeech, type Settings } from "./workspace-state";
+import type { Settings } from "./workspace-state";
 
 type VoiceState = "starting" | "listening" | "partial" | "intent" | "transcribing" | "final" | "error";
 type VoiceUpdate = { id: number; state: VoiceState; text: string };
 
-export function useVoice(settings: Settings, enabled: boolean, draft: (text: string) => void, submit: (text: string, capture: number) => void, notice: (text: string) => void) {
+export function useVoice(settings: Settings, enabled: boolean, offline: boolean, ready: boolean, draft: (text: string) => void, submit: (text: string, capture: number) => void, notice: (text: string) => void) {
   const current = useRef<{ id: number; released: boolean; submitted?: string }>(undefined);
   const serial = useRef(0);
   const [state, setState] = useState<VoiceState>();
@@ -16,12 +16,13 @@ export function useVoice(settings: Settings, enabled: boolean, draft: (text: str
   handlers.current = { start, finish, update };
 
   function start() {
-    if (!enabled || !usesCompatibleSpeech(settings.provider) || current.current) return;
+    if (!enabled || current.current) return;
+    if (offline && !ready) { notice("Download the offline voice model in Settings."); return; }
     const id = ++serial.current;
     current.current = { id, released: false };
     setTranscript("");
     setState("starting");
-    void invoke("voice_start", { settings, id }).then(() => {
+    void invoke("voice_start", { settings, id, offline }).then(() => {
       if (current.current?.id === id && current.current.released) return invoke("voice_finish", { id });
     }).catch(error => update({ id, state: "error", text: String(error) }));
   }

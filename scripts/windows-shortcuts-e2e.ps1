@@ -1,4 +1,4 @@
-param([string]$Evidence = (Join-Path $HOME 'e2e-evidence'), [switch]$Early, [switch]$Responses, [switch]$Qwen, [switch]$ComputerUse, [switch]$Inspection, [switch]$Onboarding, [switch]$Presets, [switch]$LocalModel, [switch]$FinalScreenshots, [ValidateSet('en', 'zh-CN', 'ja', 'ko')][string]$Language, [string]$DesktopExe)
+param([string]$Evidence = (Join-Path $HOME 'e2e-evidence'), [switch]$Early, [switch]$Responses, [switch]$Qwen, [switch]$ComputerUse, [switch]$Inspection, [switch]$Onboarding, [switch]$Presets, [switch]$LocalModel, [switch]$FinalScreenshots, [ValidateSet('en', 'zh-CN', 'ja', 'ko')][string]$Language, [string]$DesktopExe, [string]$OfflineWav)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $exe = if ($DesktopExe) { (Resolve-Path -LiteralPath $DesktopExe).Path } else { Join-Path $root 'target/debug/openskydive-desktop.exe' }
@@ -52,7 +52,7 @@ function Save-FinalScreen($Name) {
     $graphics = [Drawing.Graphics]::FromImage($image)
     try {
         $graphics.CopyFromScreen([int]$rect.X, [int]$rect.Y, 0, 0, $size)
-        $file = if ($Presets -or $LocalModel) { "$Name.png" } elseif ($Language) { "i18n-$Language-$Name.png" } else { "final-$Name.png" }
+        $file = if ($OfflineWav) { "offline-voice-$Language-$Name.png" } elseif ($Presets -or $LocalModel) { "$Name.png" } elseif ($Language) { "i18n-$Language-$Name.png" } else { "final-$Name.png" }
         $image.Save((Join-Path $Evidence $file), [Drawing.Imaging.ImageFormat]::Png)
     } finally {
         $graphics.Dispose()
@@ -127,7 +127,8 @@ $panelLog = Join-Path $Evidence 'shortcut-panel-errors.log'
 if ($Early -and $FinalScreenshots) {
     $env:OPENSKYDIVE_TEST_POLICY_FILE = Join-Path $Evidence "shortcut-policy-$PID.json"
 }
-$env:OPENSKYDIVE_TEST_WAV = $wav
+if ($OfflineWav -and -not $Language) { throw '-OfflineWav requires -Language' }
+$env:OPENSKYDIVE_TEST_WAV = if ($OfflineWav) { (Resolve-Path -LiteralPath $OfflineWav).Path } else { $wav }
 $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $Evidence "shortcut-webview-$([guid]::NewGuid())"
 'Disposable shortcut test document' | Set-Content -LiteralPath $document
 $mock = $editor = $panel = $talk = $null
@@ -136,6 +137,7 @@ try {
     if ($Early) { $mockArgs += '--early' }
     if ($LocalModel) { $mockArgs += '--local-model' }
     if ($Language) { $mockArgs += @('--locale', $Language) }
+    if ($OfflineWav) { $mockArgs += '--offline-voice' }
     if ($Qwen) {
         $mock = Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
             ('"' + (Join-Path $PSScriptRoot 'windows-qwen-mock.ps1') + '"')) -RedirectStandardOutput $log -RedirectStandardError $errLog -PassThru
@@ -159,6 +161,20 @@ try {
     $hwnd = [IntPtr]$window.Current.NativeWindowHandle
     $null = Wait-For 'panel visibly initialized' { [ShortcutWindow]::IsWindowVisible($hwnd) }
     $null = Wait-For 'panel setup or workspace' { (Named $window 'Set up later') -or (Named $window 'Settings') }
+    if ($OfflineWav -and $Language -eq 'en') {
+        Press 'Continue'
+        Press 'Use a free local model (no key)'
+        Press 'Continue'
+        Press 'Continue'
+        Press 'Continue'
+        $null = Wait-For 'offline voice onboarding' { Named $window 'Offline voice' }
+        if (-not (Named $window 'Offline voice is ready.')) {
+            Press 'Download offline voice'
+            $null = Wait-For 'verified official Whisper model download' { Named $window 'Offline voice is ready.' } 180
+        }
+        Save-FinalScreen 'onboarding'
+        Press 'Finish setup'
+    }
     if ($LocalModel) {
         Press 'Continue'
         Press 'Use a free local model (no key)'
@@ -306,7 +322,8 @@ try {
         Write-Host 'Presets: OpenRouter default and local brain; key save and replacement; searchable models, successful connection, missing model, invalid key, and keyless Ollama verified'
         return
     }
-    if ($Qwen) { Pick 'Provider' 'Qwen Omni (experimental)' }
+    if ($OfflineWav) { Pick 'Provider' 'Local (Ollama)' }
+    elseif ($Qwen) { Pick 'Provider' 'Qwen Omni (experimental)' }
     elseif ($ComputerUse) { Pick 'Provider' 'Gemini Computer Use' }
     elseif ($Responses) { Pick 'Provider' 'OpenAI Responses' }
     else { Pick 'Provider' 'Custom (OpenAI-compatible)' }
@@ -314,7 +331,7 @@ try {
     if ($Qwen) {
         Press 'Advanced connection settings'
         Fill 'WebSocket URL (optional)' 'ws://127.0.0.1:8776/'
-    } elseif ($ComputerUse -or $Responses) {
+    } elseif ($ComputerUse -or $Responses -or $OfflineWav) {
         Press 'Advanced connection settings'
         Fill 'Base URL (optional)' 'http://127.0.0.1:8777/v1'
     } else {
@@ -351,6 +368,17 @@ try {
         Pick 'Language' $fixture.choice
         $null = Wait-For 'localized settings' { Named $window $fixture.settings }
         Press $fixture.done
+        if ($OfflineWav) {
+            Mode $fixture.drive
+            & "$PSScriptRoot/windows-sendinput.ps1" Talk -TalkMilliseconds 7000
+            $null = Wait-For 'real Whisper transcript reached Notepad' {
+                [ShortcutWindow]::ReadEditor($editorControl) -eq $fixture.spoken_value
+            } 60
+            $null = Wait-For 'offline voice planner completion' { Named $window $fixture.complete } 30
+            Save-FinalScreen 'floating'
+            Write-Host "Offline voice ${Language}: real Whisper Base, matched transcript, and Notepad write verified"
+            return
+        }
         $textToggle = @{ 'en' = 'Type instead'; 'zh-CN' = (-join [char[]](0x6539,0x7528,0x6587,0x5B57)); 'ja' = (-join [char[]](0x30C6,0x30AD,0x30B9,0x30C8,0x3067,0x5165,0x529B)); 'ko' = (-join [char[]](0xD14D,0xC2A4,0xD2B8,0xB85C,0x20,0xC785,0xB825)) }
         Press $textToggle[$Language]
         $null = Wait-For 'localized workspace' { Named $window $fixture.message }

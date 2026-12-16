@@ -14,7 +14,7 @@ import { PolicyDialog } from "./policy";
 import type { Mode, Proposal, Status } from "./protocol";
 import { SettingsDialog } from "./settings";
 import { useVoice } from "./voice";
-import { auditEntry, finishOnboarding, finishTurn, isLive, loadAudit, loadSettings, modelLabel, modes, needsOnboarding, providers, receiveUpdate, runsAutomatically, saveAudit, saveSettings, selectProvider, statusMessage, usesCompatibleSpeech } from "./workspace-state";
+import { auditEntry, finishOnboarding, finishTurn, isLive, loadAudit, loadSettings, modelLabel, modes, needsOnboarding, providers, receiveUpdate, runsAutomatically, saveAudit, saveSettings, selectProvider, statusMessage, usesCompatibleSpeech, usesOfflineSpeech } from "./workspace-state";
 import type { PanelUpdate, Provider, TargetWindow, Theme, Turn } from "./workspace-state";
 
 const avatar = new URL("../icon.svg", import.meta.url).href;
@@ -66,19 +66,30 @@ export function Workspace() {
   const [latencyOpen, setLatencyOpen] = useState(false);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const chat = useRef<HTMLDivElement>(null);
-  const current = useRef<{ id: string; revision: number; target: string } | undefined>(undefined);
+  const current = useRef<{ id: string; revision: number; target: string; offlineSpoken?: boolean } | undefined>(undefined);
   const revision = useRef(0);
   const auditPending = useRef<Proposal | undefined>(undefined);
   const floating = useFloatingWindow();
   const perception = usePerception(target, setNotice);
   const selected = windows.find(window => window.id === target);
   const locked = !!active;
-  const voice = useVoice(nativeSettings, !!selected && !settingsOpen && !setupOpen && !inspectionOpen && !historyOpen && !policyOpen, text => { setDraft(text); setTextOpen(true); },
+  const [offlineReady, setOfflineReady] = useState(false);
+  const localSpeech = usesCompatibleSpeech(settings.provider) && /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(settings.endpoint.trim());
+  const offlineVoice = usesOfflineSpeech(settings.provider, voiceKey, localSpeech || isLive(settings.provider) && !!settings.endpoint.trim());
+  const voiceChecking = voiceKey === "checking" && !offlineVoice && !localSpeech;
+  const voice = useVoice(nativeSettings, (offlineVoice || !voiceChecking && usesCompatibleSpeech(settings.provider)) && !!selected && !settingsOpen && !setupOpen && !inspectionOpen && !historyOpen && !policyOpen, offlineVoice, offlineReady, text => { setDraft(text); setTextOpen(true); },
     (text, capture) => dispatch(text, capture), setNotice);
   const liveListening = locked && liveMic && isLive(settings.provider);
   const running = turns.find(turn => turn.id === active)?.steps.find(step => step.status === "running");
   const status = t(voice.state === "starting" ? "Starting mic" : voice.state === "transcribing" ? "Transcribing" : voice.state ? "Listening" : locked && liveMic && isLive(settings.provider) ? "Live mic on" : busy ? "Working" : locked ? "Review step" : perception.frame ? "Watching" : perception.enabled ? "Starting preview" : "Ready");
-  const localSpeech = usesCompatibleSpeech(settings.provider) && /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(settings.endpoint.trim());
+  useEffect(() => {
+    let current = true;
+    if (!settingsOpen && !setupOpen) void invoke<boolean>("offline_voice_status").then(
+      value => { if (current) setOfflineReady(value); },
+      () => { if (current) setOfflineReady(false); },
+    );
+    return () => { current = false; };
+  }, [settingsOpen, setupOpen]);
 
   useEffect(() => {
     let disposed = false;
@@ -148,7 +159,7 @@ export function Workspace() {
     auditPending.current = undefined;
     if (entry) setAudit(previous => [entry, ...previous.filter(item => item.id !== entry.id)].slice(0, 100));
   }
-  async function apply(run: { id: string; revision: number }, update: PanelUpdate) {
+  async function apply(run: { id: string; revision: number; offlineSpoken?: boolean }, update: PanelUpdate) {
     while (revision.current === run.revision) {
       const next = update;
       if (next.receipt) recordAudit(next.receipt.status);
@@ -161,9 +172,10 @@ export function Workspace() {
           setActive(undefined);
           if (next.proposal?.mode === "drive" || next.proposal?.mode === "background" || !next.proposal) current.current = undefined;
         }
-        if (next.status === "done" && next.note && settings.spoken_reply !== "off" && !voice.state) {
+        if (next.status === "done" && next.note && settings.spoken_reply !== "off" &&
+            (settings.spoken_reply !== "auto" || run.offlineSpoken) && (!voice.state || run.offlineSpoken)) {
           setReplySpeaking(true);
-          void invoke("speak_reply", { settings: nativeSettings, text: t(next.note), provider: settings.spoken_reply === "provider" })
+          void invoke("speak_reply", { settings: nativeSettings, text: t(next.note), provider: !run.offlineSpoken && settings.spoken_reply === "provider" })
             .catch(error => setNotice(String(error))).finally(() => setReplySpeaking(false));
         }
         return;
@@ -188,7 +200,7 @@ export function Workspace() {
     if (!selected || !request.trim()) return;
     const previous = active;
     const id = String(++revision.current);
-    const run = { id, revision: revision.current, target };
+    const run = { id, revision: revision.current, target, offlineSpoken: voiceCapture !== undefined && offlineVoice };
     setResumable(undefined);
     auditPending.current = undefined;
     current.current = run;
@@ -262,8 +274,7 @@ export function Workspace() {
     catch (error) { setNotice(String(error)); }
   }
 
-  const needsVoiceSetup = !(isLive(settings.provider) || usesCompatibleSpeech(settings.provider)) ||
-    (voiceKey === "missing" && !localSpeech && !(isLive(settings.provider) && settings.endpoint.trim()));
+  const needsVoiceSetup = offlineVoice && !offlineReady;
   function toggleVoice() {
     if (liveListening) { void stop(); return; }
     if (voice.state) { voice.finish(); return; }
@@ -272,9 +283,9 @@ export function Workspace() {
       setSettingsOpen(true);
       return;
     }
-    if (voiceKey === "checking") return;
+    if (voiceChecking) return;
     if (!selected) { setNotice("Choose a window before speaking."); return; }
-    if (isLive(settings.provider)) {
+    if (!offlineVoice && isLive(settings.provider)) {
       if (locked) {
         setLiveMic(true);
         void invoke("live_mute", { muted: false }).catch(error => setNotice(String(error)));
@@ -285,7 +296,7 @@ export function Workspace() {
     } else voice.start();
   }
   const listening = !!voice.state && voice.state !== "transcribing" || liveListening;
-  const transcript = isLive(settings.provider) ? liveTranscript : voice.transcript;
+  const transcript = !offlineVoice && isLive(settings.provider) ? liveTranscript : voice.transcript;
   const announcing = speaking || replySpeaking;
   const voiceAction = voice.state || liveListening ? "Stop listening" : needsVoiceSetup ? "Set up voice" : "Start listening";
   const voiceStatus = running
@@ -293,7 +304,7 @@ export function Workspace() {
     : announcing ? "Speaking" : voice.state === "starting" ? "Starting mic" : listening ? "Listening" : voice.state === "transcribing" ? "Transcribing" : busy ? "Working" : "";
   function mic(compact = false) {
     return <button type="button" className={compact ? "voice-orb compact" : "voice-orb"} aria-label={t(voiceAction)}
-      title={t(voiceAction)} aria-pressed={listening} disabled={voiceKey === "checking" && !listening && !needsVoiceSetup} onClick={toggleVoice}><Mic size={compact ? 17 : 30} /></button>;
+      title={t(voiceAction)} aria-pressed={listening} disabled={voiceChecking && !listening} onClick={toggleVoice}><Mic size={compact ? 17 : 30} /></button>;
   }
 
   return (
@@ -333,7 +344,7 @@ export function Workspace() {
             {announcing && <span>{t(liveListening ? "Speak to interrupt" : "Hold Ctrl+Space to interrupt")}</span>}
             {transcript && <span className="voice-transcript" aria-label={t("Voice transcript")}>{transcript}</span>}
           </div>
-          {!listening && !running && !announcing && <small>{t(settings.provider === "ollama" ? "Local models use text. Set up a voice provider to speak." : needsVoiceSetup ? "Set up a voice provider, or try Offline demo with text." : isLive(settings.provider) ? "Click the mic for a live conversation." : "Hold to talk · Ctrl+Space on Windows")}</small>}
+          {!listening && !running && !announcing && <small>{t(needsVoiceSetup ? "Download the offline voice model in Settings." : offlineVoice ? "Offline voice · Click the mic or hold Ctrl+Space on Windows." : isLive(settings.provider) ? "Click the mic for a live conversation." : "Hold to talk · Ctrl+Space on Windows")}</small>}
         </section>
         <main className="chat" ref={chat}>
           {!turns.length && settings.provider === "demo" && <Welcome target={selected?.title} demo suggest={request => { setDraft(request); setTextOpen(true); requestAnimationFrame(() => textarea.current?.focus()); }} />}

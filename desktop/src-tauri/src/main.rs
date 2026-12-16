@@ -3,6 +3,7 @@
 #[cfg(windows)]
 mod input_takeover;
 mod local_setup;
+mod offline_voice;
 mod perception;
 mod policy;
 mod voice;
@@ -1336,6 +1337,7 @@ fn main() {
         .manage(policy::Policy::default())
         .manage(voice::Voice::default())
         .manage(voice::Speaker::default())
+        .manage(offline_voice::OfflineVoice::default())
         .manage(local_setup::Operation::default())
         .on_window_event(|window, event| {
             if window.label() != "main"
@@ -1390,6 +1392,9 @@ fn main() {
             companion_arrived,
             voice::voice_start,
             voice::voice_finish,
+            offline_voice::offline_voice_status,
+            offline_voice::offline_voice_download,
+            offline_voice::offline_voice_cancel,
             voice::speak_reply,
             reject,
             reobserve,

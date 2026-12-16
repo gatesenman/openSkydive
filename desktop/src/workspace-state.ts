@@ -6,11 +6,11 @@ export type TargetWindow = { id: string; title: string };
 export type Provider = typeof providers[number][0];
 export type Settings = {
   provider: Provider; endpoint: string; model: string; share_image: boolean; show_image: boolean;
-  spoken_reply: "off" | "local" | "provider";
+  spoken_reply: "auto" | "off" | "local" | "provider";
   language: LanguagePreference;
 };
 export const defaults: Settings = {
-  provider: "open_router", endpoint: "", model: "google/gemini-3.1-flash-lite", share_image: false, show_image: true, spoken_reply: "off", language: "system",
+  provider: "open_router", endpoint: "", model: "google/gemini-3.1-flash-lite", share_image: false, show_image: true, spoken_reply: "auto", language: "system",
 };
 export const providers = [
   ["open_router", "OpenRouter", "google/gemini-3.1-flash-lite", "https://openrouter.ai/keys"],
@@ -34,6 +34,8 @@ export const providers = [
 ] as const;
 export const preset = (provider: Provider) => providers.find(([id]) => id === provider)!;
 export const usesCompatibleSpeech = (provider: Provider) => provider === "open_ai" || provider === "custom";
+export const usesOfflineSpeech = (provider: Provider, voiceKey: "checking" | "ready" | "missing", localEndpoint: boolean) =>
+  provider === "ollama" || !(isLive(provider) || usesCompatibleSpeech(provider)) || voiceKey === "missing" && !localEndpoint;
 export function selectProvider(settings: Settings, provider: Provider): Settings {
   return { ...defaults, show_image: settings.show_image, language: settings.language, provider, model: preset(provider)[2] };
 }
@@ -154,7 +156,8 @@ export function decodeSettings(raw: string | null): Settings {
     model: typeof candidate.model === "string" && candidate.model.trim() ? candidate.model : preset(provider)[2],
     share_image: candidate.share_image === true,
     show_image: typeof candidate.show_image === "boolean" ? candidate.show_image : defaults.show_image,
-    spoken_reply: candidate.spoken_reply === "local" || candidate.spoken_reply === "provider" ? candidate.spoken_reply : "off",
+    spoken_reply: candidate.spoken_reply === "off" || candidate.spoken_reply === "local" || candidate.spoken_reply === "provider"
+      ? candidate.spoken_reply : defaults.spoken_reply,
     language: candidate.language === "en" || candidate.language === "zh-CN" || candidate.language === "ja" || candidate.language === "ko" ? candidate.language : "system",
   };
 }

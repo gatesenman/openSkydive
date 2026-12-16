@@ -14,7 +14,8 @@ See [the design](docs/DESIGN.md) for the product and trust boundaries.
 
 ## Quick start
 
-Install stable Rust and Node.js 22 or later. On Windows, install the Visual
+Install stable Rust, Node.js 22 or later, CMake, and libclang. Set `LIBCLANG_PATH`
+to the library directory if the build cannot find libclang. On Windows, install the Visual
 Studio C++ Build Tools, Windows SDK, and WebView2. On macOS and Linux, see the
 [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Native window
 observation and Drive currently work only on Windows.
@@ -109,7 +110,18 @@ needed, then search the provider's model list or enter a model manually.
 For keyless text control, choose **Use a free local model (no key)** in setup.
 On Windows, the app can install and start Ollama, then download a recommended
 Qwen vision model. On macOS and Linux, install Ollama from its official site
-first. Model downloads require internet access; local models do not provide speech transcription.
+first. Download multilingual Whisper Base (148 MB) in the **Offline voice** step
+to pair on-device transcription with local Ollama planning and system spoken replies.
+The model downloads need internet access; microphone audio stays on the device.
+System replies use SAPI on Windows, `say` on macOS, and eSpeak NG on Linux.
+Native desktop control remains Windows-only.
+
+To run the Windows offline-voice E2E, build the debug desktop with
+`tauri/custom-protocol` as shown above, then run
+`scripts/windows-shortcuts-e2e.ps1 -Language en -OfflineWav path/to/en.wav`.
+The WAV must contain the corresponding `spoken` phrase from
+`scripts/i18n-fixtures.json` as mono 24 kHz PCM16 (repeat with `zh-CN`, `ja`,
+and `ko`). The harness uses real Whisper and Notepad with a loopback planner fixture.
 Only Custom and some advanced connections need a URL. Keys are stored in the OS
 keychain. With a Live provider selected, click the central microphone to start
 listening for a spoken instruction. If the provider detects speech interrupting a

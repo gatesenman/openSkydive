@@ -3,6 +3,7 @@ import test from "node:test";
 import { languages, localCommand, resolveLanguage } from "./locale.ts";
 import { messageKeys, translate, translateIntent } from "./messages.ts";
 import { auditEntry, decodeSettings, defaults, filterModels, finishOnboarding, loadAudit, needsOnboarding, onboardingSteps, providers, saveAudit, saveSettings, selectProvider } from "./workspace-state.ts";
+import { usesOfflineSpeech } from "./workspace-state.ts";
 
 test("reads legacy settings and migrates them to version 2 without storing extra fields", () => {
   let raw = JSON.stringify({ ...defaults, provider: "gemini_live", endpoint: "wss://example.invalid", key: "test-only" });
@@ -84,6 +85,15 @@ test("local model onboarding, progress, and storage recovery are translated", ()
     "Cancel download", "Retry download", "Not enough available storage. Free up disk space and retry."]) {
     for (const language of ["zh-CN", "ja", "ko"]) assert.notEqual(translate(language, phrase), phrase);
   }
+});
+
+test("voice uses offline recognition for Ollama or a missing speech provider", () => {
+  assert.equal(usesOfflineSpeech("ollama", "checking", false), true);
+  assert.equal(usesOfflineSpeech("open_router", "ready", false), true);
+  assert.equal(usesOfflineSpeech("open_ai", "missing", false), true);
+  assert.equal(usesOfflineSpeech("custom", "missing", true), false);
+  assert.equal(usesOfflineSpeech("open_ai_realtime", "ready", false), false);
+  assert.equal(decodeSettings('{"spoken_reply":"off"}').spoken_reply, "off");
 });
 
 test("a legacy compatible endpoint and its model survive as a Custom preset", () => {

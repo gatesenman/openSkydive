@@ -3,7 +3,7 @@ use cpal::{
     FromSample, Sample, SampleFormat, SizedSample,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
-use openskydive_desktop::{Language, Settings, brain_link::BrainClient};
+use openskydive_desktop::{Language, Provider, Settings, brain_link::BrainClient};
 use skydive_protocol::media::AUDIO_RATE;
 use std::{
     collections::VecDeque,
@@ -286,6 +286,10 @@ fn play_reply(
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let _apartment = Apartment;
         let voice: ISpeechVoice = CoCreateInstance(&SpVoice, None, CLSCTX_INPROC_SERVER)?;
+        ensure!(
+            voice.GetAudioOutputs(&BSTR::new(), &BSTR::new())?.Count()? > 0,
+            "System speech has no audio output. Connect or enable a playback device."
+        );
         let language_ids: &[&str] = match language {
             Language::English => &["409", "809", "c09", "1009"],
             Language::Chinese => &["804", "1004"],
@@ -316,7 +320,60 @@ fn play_reply(
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn play_reply(
+    text: &str,
+    pcm: Option<&[u8]>,
+    language: Language,
+    stopped: impl Fn() -> bool,
+) -> Result<()> {
+    ensure!(
+        pcm.is_none(),
+        "Provider speech playback is available on Windows"
+    );
+    #[cfg(target_os = "macos")]
+    let mut child = {
+        let voice = match language {
+            Language::English => "Samantha",
+            Language::Chinese => "Tingting",
+            Language::Japanese => "Kyoko",
+            Language::Korean => "Yuna",
+        };
+        let mut command = std::process::Command::new("/usr/bin/say");
+        command.args(["-v", voice, "--", text]).spawn()?
+    };
+    #[cfg(target_os = "linux")]
+    let mut child = std::process::Command::new("/usr/bin/espeak-ng")
+        .args(["-v", language.code(), "--", text])
+        .spawn()
+        .context("Install eSpeak NG to use system spoken replies.")?;
+    while !stopped() {
+        if let Some(status) = child.try_wait()? {
+            #[cfg(target_os = "macos")]
+            if !status.success() {
+                child = std::process::Command::new("/usr/bin/say")
+                    .args(["--", text])
+                    .spawn()?;
+                while !stopped() {
+                    if let Some(status) = child.try_wait()? {
+                        ensure!(status.success(), "System speech could not play the reply.");
+                        return Ok(());
+                    }
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                break;
+            }
+            ensure!(status.success(), "System speech could not play the reply.");
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn play_reply(_: &str, _: Option<&[u8]>, _: Language, _: impl Fn() -> bool) -> Result<()> {
     bail!("Spoken replies are available on Windows")
 }
@@ -387,9 +444,13 @@ pub fn voice_start(
     app: AppHandle,
     id: u64,
     settings: Settings,
+    offline: Option<bool>,
 ) -> Result<(), String> {
     super::require_main(&window)?;
-    app.state::<Speaker>().stop();
+    let offline = offline.unwrap_or(false) || settings.provider == Provider::Ollama;
+    if !offline {
+        app.state::<Speaker>().stop();
+    }
     let (tx, mut signal) = watch::channel(Signal::Listen);
     let state = app.state::<Voice>();
     let mut current = state.0.lock().unwrap();
@@ -406,7 +467,13 @@ pub fn voice_start(
         let result = tokio::select! {
             biased;
             _ = cancel => return,
-            result = capture_and_transcribe(&app, id, settings, &mut input_signal) => result,
+            result = async {
+                if offline {
+                    capture_offline(&app, id, settings, &mut input_signal).await
+                } else {
+                    capture_and_transcribe(&app, id, settings, &mut input_signal).await
+                }
+            } => result,
         };
         let state = app.state::<Voice>();
         let mut current = state.0.lock().unwrap();
@@ -503,22 +570,14 @@ impl Endpoint {
     }
 }
 
-async fn capture_and_transcribe(
-    app: &AppHandle,
-    id: u64,
-    settings: Settings,
-    signal: &mut watch::Receiver<Signal>,
-) -> Result<String> {
-    let client = BrainClient::spawn(settings).await?;
-    client.start_voice().await?;
-    if *signal.borrow() != Signal::Listen {
-        return Ok(String::new());
-    }
-    #[cfg(debug_assertions)]
-    if let Some(path) = std::env::var_os("OPENSKYDIVE_TEST_WAV") {
-        return transcribe_fixture(app, id, &client, signal, std::path::Path::new(&path)).await;
-    }
-    let (chunks, mut input) = mpsc::channel(450);
+async fn open_microphone(
+    signal: &watch::Receiver<Signal>,
+) -> Result<(
+    mpsc::Receiver<Vec<u8>>,
+    oneshot::Sender<()>,
+    Arc<AtomicBool>,
+)> {
+    let (chunks, input) = mpsc::channel(450);
     let (drop_stream, finished) = oneshot::channel::<()>();
     let (started, ready) = oneshot::channel();
     let overflow = Arc::new(AtomicBool::new(false));
@@ -539,6 +598,179 @@ async fn capture_and_transcribe(
         }
     });
     ready.await??;
+    Ok((input, drop_stream, overflow))
+}
+
+async fn capture_offline(
+    app: &AppHandle,
+    id: u64,
+    settings: Settings,
+    signal: &mut watch::Receiver<Signal>,
+) -> Result<String> {
+    #[cfg(debug_assertions)]
+    let fixture = std::env::var_os("OPENSKYDIVE_TEST_WAV");
+    #[cfg(not(debug_assertions))]
+    let fixture: Option<std::ffi::OsString> = None;
+    let (mut input, capture, overflow) = if let Some(path) = fixture {
+        #[cfg(debug_assertions)]
+        {
+            let wav = read_fixture(std::path::Path::new(&path)).await?;
+            fixture_pcm(&wav)?;
+            let (send, input) = mpsc::channel(2);
+            tokio::spawn(async move {
+                let mut pace = tokio::time::interval(Duration::from_millis(20));
+                pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                for frame in wav[44..].chunks(CHUNK_BYTES) {
+                    pace.tick().await;
+                    if send.send(frame.to_vec()).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            (input, None, Arc::new(AtomicBool::new(false)))
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            let _ = path;
+            unreachable!()
+        }
+    } else {
+        let (input, capture, overflow) = open_microphone(signal).await?;
+        (input, Some(capture), overflow)
+    };
+    let recognize = |audio: Vec<u8>| {
+        let app = app.clone();
+        let language = settings.language;
+        tokio::task::spawn_blocking(move || super::offline_voice::recognize(&app, &audio, language))
+    };
+    emit(app, id, "listening", String::new());
+    let mut endpoint = Endpoint::default();
+    let mut audio = Vec::new();
+    let mut partial = None;
+    let mut previous = String::new();
+    let mut submitted = false;
+    let mut next_partial = 60;
+    let mut frames = 0;
+    let limit = tokio::time::sleep(Duration::from_secs(30));
+    tokio::pin!(limit);
+    while frames < MAX_CHUNKS {
+        tokio::select! {
+            biased;
+            _ = &mut limit => break,
+            _ = async { let _ = signal.wait_for(|value| *value != Signal::Listen).await; } => break,
+            text = async {
+                match partial.as_mut() {
+                    Some(job) => job.await,
+                    None => std::future::pending().await,
+                }
+            }, if partial.is_some() => {
+                partial = None;
+                let text = normalize_offline_text(text??);
+                if text.is_empty() { continue; }
+                emit(app, id, "partial", text.clone());
+                if !submitted && text == previous && endpoint.quiet_chunks >= 10
+                    && early_offline_command(&text) && *signal.borrow() == Signal::Listen {
+                    submitted = true;
+                    emit(app, id, "intent", text.clone());
+                }
+                previous = text;
+            }
+            frame = input.recv() => {
+                let Some(frame) = frame else { break; };
+                let spoken = endpoint.spoken;
+                let ended = app.state::<Voice>().detect(id, &mut endpoint, &frame);
+                if endpoint.spoken && endpoint.quiet_chunks == 0 {
+                    app.state::<Speaker>().stop();
+                }
+                if !spoken && endpoint.spoken {
+                    next_partial = frames + 60;
+                }
+                if frames % 5 == 0 { emit_level(app, id, &frame); }
+                frames += 1;
+                audio.extend(frame);
+                if ended { break; }
+                if endpoint.spoken && !submitted && partial.is_none() && frames >= next_partial {
+                    partial = Some(recognize(audio.clone()));
+                    next_partial = frames + 45;
+                }
+            }
+        }
+    }
+    drop(capture);
+    ensure!(
+        !overflow.load(Ordering::Relaxed),
+        "Microphone stream overran or stopped"
+    );
+    if !endpoint.spoken {
+        return Ok(String::new());
+    }
+    emit(app, id, "transcribing", String::new());
+    if let Some(partial) = partial {
+        let _ = partial.await;
+    }
+    Ok(normalize_offline_text(recognize(audio).await??))
+}
+
+fn early_offline_command(text: &str) -> bool {
+    matches!(
+        text.to_ascii_lowercase().as_str(),
+        "show window"
+            | "显示窗口"
+            | "ウィンドウを表示"
+            | "창 표시"
+            | "show editor"
+            | "显示编辑器"
+            | "エディターを表示"
+            | "편집기 표시"
+    )
+}
+
+fn normalize_offline_text(text: String) -> String {
+    let stripped = text.trim_end_matches(['.', '。', '！', '!']);
+    if early_offline_command(stripped) {
+        stripped.to_owned()
+    } else {
+        text
+    }
+}
+
+#[cfg(test)]
+mod offline_tests {
+    use super::*;
+
+    #[test]
+    fn early_offline_intent_is_limited_to_complete_visual_commands() {
+        for phrase in [
+            "Show editor.",
+            "显示窗口。",
+            "ウィンドウを表示。",
+            "창 표시!",
+        ] {
+            assert!(early_offline_command(&normalize_offline_text(
+                phrase.to_owned()
+            )));
+        }
+        assert!(!early_offline_command("show"));
+        assert!(!early_offline_command("type a line"));
+    }
+}
+
+async fn capture_and_transcribe(
+    app: &AppHandle,
+    id: u64,
+    settings: Settings,
+    signal: &mut watch::Receiver<Signal>,
+) -> Result<String> {
+    let client = BrainClient::spawn(settings).await?;
+    client.start_voice().await?;
+    if *signal.borrow() != Signal::Listen {
+        return Ok(String::new());
+    }
+    #[cfg(debug_assertions)]
+    if let Some(path) = std::env::var_os("OPENSKYDIVE_TEST_WAV") {
+        return transcribe_fixture(app, id, &client, signal, std::path::Path::new(&path)).await;
+    }
+    let (mut input, drop_stream, overflow) = open_microphone(signal).await?;
     emit(app, id, "listening", String::new());
     let mut endpoint = Endpoint::default();
     let mut partial = PartialRequest::default();
@@ -591,16 +823,10 @@ async fn capture_and_transcribe(
 }
 
 #[cfg(debug_assertions)]
-async fn transcribe_fixture(
-    app: &AppHandle,
-    id: u64,
-    client: &BrainClient,
-    signal: &mut watch::Receiver<Signal>,
-    path: &std::path::Path,
-) -> Result<String> {
+async fn read_fixture(path: &std::path::Path) -> Result<Vec<u8>> {
     use std::io::Read;
 
-    let wav = tokio::task::spawn_blocking({
+    tokio::task::spawn_blocking({
         let path = path.to_owned();
         move || -> Result<Vec<u8>> {
             let mut wav = Vec::new();
@@ -610,7 +836,18 @@ async fn transcribe_fixture(
             Ok(wav)
         }
     })
-    .await??;
+    .await?
+}
+
+#[cfg(debug_assertions)]
+async fn transcribe_fixture(
+    app: &AppHandle,
+    id: u64,
+    client: &BrainClient,
+    signal: &mut watch::Receiver<Signal>,
+    path: &std::path::Path,
+) -> Result<String> {
+    let wav = read_fixture(path).await?;
     let pcm = fixture_pcm(&wav)?;
     emit(app, id, "listening", String::new());
     let mut pace = tokio::time::interval(Duration::from_millis(20));

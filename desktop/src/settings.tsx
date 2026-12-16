@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "./i18n";
 import type { LanguagePreference } from "./locale";
 import { ModelSettings } from "./model-settings";
+import { OfflineVoice } from "./offline-voice";
 import { isLive, onboardingSteps, selectProvider, usesCompatibleSpeech, type Settings, type TargetWindow, type Theme } from "./workspace-state";
 
 const avatar = new URL("../icon.svg", import.meta.url).href;
@@ -23,6 +24,7 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, target,
   const [step, setStep] = useState(0);
   const [localTest, setLocalTest] = useState<{ target: string; message: string }>();
   const [testing, setTesting] = useState(false);
+  const steps = settings.provider === "ollama" ? [...onboardingSteps, "Offline voice"] : onboardingSteps;
   const show = (index: number) => !setup || step === index;
 
   useEffect(() => { dialog.current?.showModal(); }, []);
@@ -63,7 +65,7 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, target,
         <header className="settings-header">
           <div className="settings-icon">{setup ? <img src={avatar} alt="" width={29} height={29} /> : <Settings2 size={20} />}</div>
           <div className="grow"><h2 id="settings-title">{setup ? t("Set up openSkydive") : t("Settings")}</h2>
-            <p>{setup ? t("Step {number} of {total}: {title}", { number: step + 1, total: onboardingSteps.length, title: t(onboardingSteps[step]) }) : t("Make this workspace yours.")}</p>
+            <p>{setup ? t("Step {number} of {total}: {title}", { number: step + 1, total: steps.length, title: t(steps[step]) }) : t("Make this workspace yours.")}</p>
           </div>
           <button type="button" className="icon-button" aria-label={setup ? t("Set up later") : t("Close settings")} onClick={close}><X size={19} /></button>
         </header>
@@ -142,7 +144,7 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, target,
               </label>
             </>}
             <h4>{t("What leaves this device")}</h4>
-            <p>{settings.provider === "ollama" ? t("The model runs on this computer. Downloading Ollama and model files needs internet access. Voice transcription is not included.")
+            <p>{settings.provider === "ollama" ? t("The model and offline voice run on this computer. Only the initial downloads need internet access.")
               : settings.provider === "demo"
               ? t("Offline demo does not send requests, window data, or audio to a model provider.")
               : t("The configured provider receives your requests, selected-window accessibility labels and values, and prior step results. It receives window images only when you enable screenshot sharing.")}</p>
@@ -157,14 +159,16 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, target,
             {!target && <p>{t("Go back to Permissions to select a window, or finish setup and test later.")}</p>}
             {localTest?.target === target && <p role="status">{t(localTest.message)}</p>}
           </section>}
-          {!setup && <section className="settings-section">
+          {(!setup || step === onboardingSteps.length && settings.provider === "ollama") && <section className="settings-section">
             <h3>{t("Voice")}</h3>
-            <p>{t("Hold Ctrl+Space on Windows or hold the microphone button. Audio is sent to the selected OpenAI-compatible endpoint while you speak; short pauses and release end capture.")}</p>
+            {!setup && usesCompatibleSpeech(settings.provider) && <p>{t("Hold Ctrl+Space on Windows or hold the microphone button. Audio is sent to the selected OpenAI-compatible endpoint while you speak; short pauses and release end capture.")}</p>}
+            <OfflineVoice />
             <label htmlFor="spoken-reply">{t("Spoken replies")}</label>
             <select className="field" id="spoken-reply" value={settings.spoken_reply} onChange={event =>
               setSettings({ ...settings, spoken_reply: event.target.value as Settings["spoken_reply"] })}>
+              <option value="auto">{t("Automatic · On for offline voice")}</option>
               <option value="off">{t("Off")}</option>
-              <option value="local">{t("Local · Windows speech")}</option>
+              <option value="local">{t("Local · System speech")}</option>
               {usesCompatibleSpeech(settings.provider) && <option value="provider">{t("OpenAI-compatible speech provider")}</option>}
             </select>
           </section>}
@@ -172,8 +176,8 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, target,
         <footer className="settings-footer">{setup ? <>
           <button type="button" className="button secondary" disabled={step === 0 || testing} onClick={() => setStep(step - 1)}>{t("Back")}</button>
           <button type="button" className="button primary" disabled={checking || testing}
-            onClick={step === onboardingSteps.length - 1 ? setup.finish : () => setStep(step + 1)}>
-            {step === onboardingSteps.length - 1 ? t("Finish setup") : t("Continue")}
+            onClick={step === steps.length - 1 ? setup.finish : () => setStep(step + 1)}>
+            {step === steps.length - 1 ? t("Finish setup") : t("Continue")}
           </button>
         </> : <><span>{t("Preferences are saved on this device.")}</span><button type="button" className="button primary" onClick={close}>{t("Done")}</button></>}</footer>
       </div>

@@ -52,6 +52,8 @@ class Mock(BaseHTTPRequestHandler):
             self.server.local_model = request["model"]
             self.wfile.write(b'{"status":"success"}\n')
         elif self.path == "/v1/audio/transcriptions":
+            if self.server.offline_voice:
+                raise AssertionError("Offline voice sent audio to the planner server")
             fixture = self.server.locale
             if fixture:
                 assert b'name="language"\r\n\r\n' + fixture["hint"].encode() + b"\r\n" in body
@@ -86,7 +88,14 @@ class Mock(BaseHTTPRequestHandler):
             fixture = self.server.locale
             if fixture:
                 assert f'in {fixture["language_name"]}.' in request["messages"][0]["content"]
-                assert prompt["request"] in (fixture["typed"], fixture["spoken"])
+                if self.server.offline_voice:
+                    normalized = lambda text: "".join(ch.lower() for ch in text if ch.isalnum())
+                    expected = normalized(fixture["spoken_value"])
+                    transcript = normalized(prompt["request"])
+                    assert expected in transcript, repr(prompt["request"])
+                    self.log_message("Whisper transcript matched locale %s", fixture["hint"])
+                else:
+                    assert prompt["request"] in (fixture["typed"], fixture["spoken"])
             else:
                 assert prompt["request"] in ("type WAV verified", "type stopped fixture", "type Responses verified")
             if not prompt["previous_steps"]:
@@ -145,11 +154,13 @@ if __name__ == "__main__":
     parser.add_argument("--early", action="store_true")
     parser.add_argument("--local-model", action="store_true")
     parser.add_argument("--locale", choices=("en", "zh-CN", "ja", "ko"))
+    parser.add_argument("--offline-voice", action="store_true")
     args = parser.parse_args()
     write_fixture(args.wav, args.early)
     with HTTPServer(("127.0.0.1", args.port), Mock) as server:
         server.early = args.early
         server.local_test = args.local_model
+        server.offline_voice = args.offline_voice
         server.local_model = None if args.local_model else "qwen2.5vl:7b"
         server.locale = json.loads(Path(__file__).with_name("i18n-fixtures.json").read_text(encoding="utf-8"))[args.locale] if args.locale else None
         print(f"Mock ready at http://127.0.0.1:{args.port}/v1", flush=True)
