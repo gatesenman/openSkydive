@@ -1,160 +1,124 @@
+[![openSkydive — Pick a window. Stay in control.](docs/brand/banner.png)](https://github.com/gatesenman/openSkydive)
+
 # openSkydive
 
-[Privacy](PRIVACY.md) · [Security](SECURITY.md) · [MIT License](LICENSE)
+[![CI](https://github.com/gatesenman/openSkydive/actions/workflows/ci.yml/badge.svg)](https://github.com/gatesenman/openSkydive/actions/workflows/ci.yml)
+[![Releases](https://img.shields.io/github/v/release/gatesenman/openSkydive)](https://github.com/gatesenman/openSkydive/releases)
+[![MIT License](https://img.shields.io/badge/License-MIT-8667C7)](LICENSE)
 
-A floating desktop assistant for a window you choose. It can guide you,
-preview an action, or carry it out with local safety checks. The panel can
-collapse to Mini, and the companion cursor shows the destination before an
-action. Inspired by Freefall; this is an independent Rust/Tauri implementation.
+**选一个窗口，用文字或语音和桌面助手协作；下一步看得见，关键操作由你批准。**
 
-See [the design](docs/DESIGN.md) for the product and trust boundaries.
+[English](README.en.md) · [下载安装](https://github.com/gatesenman/openSkydive/releases) · [更新日志](CHANGELOG.md) · [v0.1.0 发布说明](docs/RELEASE_NOTES_v0.1.0.md)
 
-## Quick start
+openSkydive 受 [Freefall](docs/PARITY.md) 启发，是独立的 Rust/Tauri 开源实现。窗口读写和原生快捷键目前只支持 Windows；macOS 和 Linux 的安装包不代表有同等桌面控制能力。
 
-Install stable Rust and Node.js 22 or later. On Windows, install the Visual
-Studio C++ Build Tools, Windows SDK, and WebView2. On macOS and Linux, see the
-[Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Native window
-observation and Drive currently work only on Windows.
+## 截图演示
 
-CI is configured to upload unsigned Windows NSIS, macOS DMG, and Ubuntu DEB
-installers. A `v*` tag builds all three and creates a draft GitHub release
-for review. macOS and Linux bundles do not imply native observation support.
+以下是 Windows 实机界面。演示使用测试记事本和本地模拟服务，不需要真实 API 密钥。
+
+| 悬浮助手 | 审批与倒计时 | 首次引导 |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/floating.png" alt="悬浮聊天窗口" width="230"> | <img src="docs/screenshots/approval.png" alt="操作审批与有效期倒计时" width="230"> | <img src="docs/screenshots/onboarding.png" alt="首次设置与权限引导" width="230"> |
+| **设置与语言** | **操作历史（只高亮回放）** | **延迟面板** |
+| <img src="docs/screenshots/settings.png" alt="语言切换和权限设置" width="230"> | <img src="docs/screenshots/history.png" alt="本地操作回执和回放按钮" width="230"> | <img src="docs/screenshots/latency.png" alt="本地延迟面板" width="230"> |
+| **安全策略** | **窗口检查器** | **迷你模式** |
+| <img src="docs/screenshots/policy.png" alt="按应用和操作配置的安全规则" width="230"> | <img src="docs/screenshots/inspector.png" alt="当前窗口的可访问控件列表" width="230"> | <img src="docs/screenshots/mini.png" alt="桌面迷你助手" width="230"> |
+
+多语言界面：[简体中文](docs/screenshots/i18n-zh-CN.png) · [English](docs/screenshots/floating.png) · [日本語](docs/screenshots/i18n-ja.png) · [한국어](docs/screenshots/i18n-ko.png)
+
+## 安装与上手
+
+到 [GitHub Releases](https://github.com/gatesenman/openSkydive/releases) 下载已发布的对应平台安装包。如果还没有公开资产，可从源码构建。
+
+| 平台 | 安装方式 |
+| --- | --- |
+| Windows | 运行 NSIS `*-setup.exe` 或双击 `.msi`（二选一，需要 WebView2）。 |
+| macOS | 打开 `.dmg`，将应用拖入 Applications。 |
+| Linux | Debian/Ubuntu 可用 `sudo apt install ./包名.deb`；AppImage 可执行 `chmod +x ./包名.AppImage` 后运行。 |
+
+安装包未签名，Windows 或 macOS 可能显示系统警告。请从项目发布页下载并核对来源，不要关闭系统防护。
+
+1. 启动 openSkydive，完成首次引导或选择稍后设置。
+2. 使用**离线演示**，选择一个记事本测试窗口或计算器，不需要 API 密钥。
+3. 试试「显示窗口」或 `compute 12+30`。先用**引导**或**试运行**看清目标，再切换到**后台**或**执行**。
+4. 需要换语言时，打开**设置 → 语言**。支持简体中文、英语、日语和韩语，默认跟随系统。
+
+### 从源码构建
+
+准备稳定版 Rust、Node.js 24（与 CI 一致）和 [Tauri 系统依赖](https://v2.tauri.app/start/prerequisites/)。Windows 需要 Visual Studio C++ Build Tools、Windows SDK 和 WebView2。
 
 ```sh
-cargo run -p openskydive -- doctor
-cargo run -p openskydive -- demo
-cd desktop
+git clone https://github.com/gatesenman/openSkydive.git
+cd openSkydive/desktop
 npm ci
 npm run build
 cd ..
-cargo build -p openskydive-desktop --bins
+cargo build --locked -p openskydive-desktop --bins --features tauri/custom-protocol
 ```
 
-On Windows, launch `target/debug/openskydive-desktop.exe`. Keep
-`openskydive-brain.exe` beside it. Choose **Offline demo** and select a fresh
-Calculator or a scratch Notepad window. Try `compute 12+30` or
-`type and select hello`.
+Windows 下启动 `target/debug/openskydive-desktop.exe`，保留同目录的 `openskydive-brain.exe`。
 
-The desktop interface supports English, Simplified Chinese, Japanese, and
-Korean. It follows the system language by default; choose another language in
-**Settings → Language**. This preference also guides supported speech and model
-providers. Windows local speech uses a matching installed voice when available,
-or the system's default voice otherwise.
+## 工作模式
 
-```powershell
-cargo run -p openskydive -- windows
-cargo run -p openskydive -- inspect --window WINDOW_ID
-cargo run -p openskydive -- run --window WINDOW_ID --text "Inspect this window" --dry-run
-cargo run -p openskydive -- bench capture --window WINDOW_ID --samples 30
-cargo run -p openskydive -- bench live --samples 5
-```
-
-Use the window ID from `windows`. `inspect` prints local accessibility
-metadata and bounds without images or edit values. `run` uses the offline
-planner and never sends OS input. The capture benchmark reports local timings
-and frame counts as JSON, not screenshots.
-`bench live` runs the loopback fixture from a source checkout with Cargo and
-a built frontend. It reports mock transport, media and gated-proposal timing,
-not real-provider or physical microphone latency.
-
-## Architecture and modes
-
-The Tauri panel starts a Rust brain process for each task. An authenticated
-loopback WebSocket v1 carries observations, typed actions, receipts and
-binary media. Native execution and approvals stay in the desktop process.
-
-| Mode | Behavior |
+| 模式 | 行为 |
 | --- | --- |
-| Guide | Highlights the next step for you to perform. |
-| Dry-run | Previews an operation without sending input. |
-| Background | Acts through Windows UI Automation only, with approval and no pointer or keyboard fallback. |
-| Drive | Runs low-risk steps automatically and asks inline before risky or unfamiliar actions. |
+| 引导 | 高亮下一步，由你手动操作。 |
+| 试运行 | 预览拟执行的操作，不发送输入。 |
+| 后台 | 每步先审批，仅用 Windows UI Automation，不回退到键鼠。 |
+| 执行 | 自动处理低风险步骤；高风险或陌生操作仍需本地审批。 |
 
-Drive stops after at most eight actions. A provider's completion message is
-not proof that an arbitrary action had its intended effect.
+可以按应用和操作类型设置始终询问、自动或禁止；规则不会绕过原生审批。历史记录保存在本地，回放只高亮目标，不会重新执行。支持从新观察继续被中断的非 Live 任务。
 
-- **Setup and inspection:** first-run Windows accessibility and microphone
-  readiness, provider configuration, and data disclosure. The local inspector
-  can circle or point to a control without sending input.
-- **Local safeguards:** approval countdowns, per-app/per-action policy, and
-  an action history that can re-highlight a control without replaying input.
-  Continue replans supported interrupted non-Live tasks from a fresh observation.
-- **Recovery and timing:** a dropped planner connection can restart, and a
-  typed Live task can replan after a provider disconnect. The latency panel
-  shows push-to-talk speech-to-action, action-to-next-frame, and frame-to-planner
-  timing. It does not measure Live turns.
-- **Capture scope:** sharing is opt-in and limited to the selected window.
-  Whole-display capture, private-window masking, and all-windows app sharing
-  are not supported.
+## 模型、语音与快捷键
 
-## Providers and voice
+在设置中选择提供商，填写模型名称、API 密钥及可选的 HTTP 或 WebSocket 地址。密钥保存在操作系统钥匙串中。正常使用不必在环境变量中保存密钥。
 
-| Provider | Input and replies |
+| 提供商 | 能力 |
 | --- | --- |
-| Offline demo | Local fixtures; no provider key needed. |
-| OpenAI-compatible | HTTP planning, hold-to-talk transcription with partial text, and optional provider speech. |
-| Anthropic / Gemini | HTTP planning; optional local Windows speech for task summaries. |
-| Gemini Computer Use | Opt-in selected-window screenshots. Grounded click, replacement text, scroll, and point-bound key chords require local confirmation. No drag. Mock-tested only. |
-| OpenAI Realtime / Gemini Live | Task-scoped WebSocket, optional selected-window frames, opt-in microphone and direct PCM playback. |
-| Qwen Omni (experimental) | DashScope WebSocket with optional selected-window images, opt-in 16 kHz microphone audio and gated actions. Verified against a loopback mock. |
+| 离线演示 | 本地演示，无需密钥。 |
+| OpenAI 兼容接口 | HTTP 规划、按住说话转写、可选服务商朗读。 |
+| OpenAI Responses、Anthropic、Gemini | HTTP 规划；Windows 可选本地朗读。 |
+| Gemini Computer Use | 需授权共享所选窗口截图；支持点击、替换文本、滚动和指定位置的组合键，不支持拖放。 |
+| OpenAI Realtime、Gemini Live、Qwen Omni（实验） | 单任务 Live 会话，可分别启用所选窗口画面和麦克风。 |
 
-Configure a model, optional base or WebSocket URL, and key in Settings. Keys
-are stored in the OS keychain. Live mic starts off; use the mic toggle to enable
-it. With an empty composer, send with the Live mic enabled to start listening
-for a spoken instruction. If the provider detects speech interrupting a
-response, playback and the current task stop; a new request starts a new
-session. Completed actions are not undone. Use headphones to avoid speaker
-feedback into the mic.
-
-Live tools can find and check accessible controls, show a plain-text update
-(`say`), and read current task status (`task`). They cannot delegate or queue
-tasks.
-
-For a standalone assessment, run `openskydive decide --backend openai --text "evidence"`
-or use `--backend jev`. Set `OPENAI_API_KEY` or `TYPESAFE_API_KEY`, respectively.
-Only the supplied text is sent; the returned probabilities never authorize an action.
-
-A local MCP client can launch `openskydive mcp --stdio --window ID` using a
-target ID from `openskydive windows`. It can read accessibility labels and geometry
-from that window, but not screenshots or edit values, and cannot send input.
-
-## Windows shortcuts and verification
-
-| Shortcut | Effect |
+| Windows 快捷键 | 行为 |
 | --- | --- |
-| Ctrl+Shift+Space | Show or hide the panel. |
-| Hold Ctrl+Space | OpenAI-compatible push-to-talk; release to submit. |
-| Ctrl+Shift+Backspace or Esc twice | Stop the current task. |
+| `Ctrl+Shift+Space` | 显示或隐藏悬浮窗。 |
+| 按住 `Ctrl+Space` | OpenAI 兼容语音输入；松开提交。 |
+| `Ctrl+Shift+Backspace` 或连按两次 `Esc` | 停止当前任务；不会撤销已经发生的操作。 |
 
-From the workspace root, run `cargo test --workspace` and
-`cargo run -p skydive-protocol --bin export -- --check` for Rust tests and
-generated bindings.
-Run `scripts/windows-e2e.ps1` in an interactive PowerShell session to open a
-disposable Notepad document, launch Calculator, exercise all four modes and
-both multi-step workflows with the offline planner, and launch the built app
-for visual review. Use `-Profile debug` for the build above. Close any
-existing Calculator windows first. No provider
-credentials are needed. Select All uses UI Automation when the editor supports
-it. If Windows refuses to foreground a target for mouse or keyboard fallback,
-Drive stops rather than sending input to another window.
+## 技术架构
 
-To exercise voice input without a microphone on Windows, start the loopback
-fixture from the repository root:
-
-```powershell
-python scripts/windows-v5-mock.py "$HOME/openskydive-test.wav"
+```mermaid
+flowchart LR
+    UI["React / Tauri 悬浮窗"] --> Gate["Rust 本地安全门 · 审批"]
+    UI <-->|"带认证的回环 WebSocket · 指令 / 二进制媒体"| Brain["独立 Rust Brain 进程"]
+    Brain <-->|"按配置连接"| Provider["离线规划器 / 模型提供商"]
+    Gate <-->|"新鲜观察 / 受控输入"| Target["用户选定的 Windows 窗口"]
 ```
 
-In a separate PowerShell, build and launch the debug desktop and its companion:
+模型只能提出操作。桌面端校验窗口、控件、时效、工作模式和审批，再决定是否执行。见[技术设计](docs/DESIGN.md)、[隐私说明](PRIVACY.md)和[安全政策](SECURITY.md)。
 
-```powershell
-cargo build -p openskydive-desktop --bins
-$env:OPENSKYDIVE_TEST_WAV = "$HOME/openskydive-test.wav"
-Start-Process target/debug/openskydive-desktop.exe
+### 当前限制
+
+- 截图共享默认关闭，且仅限用户选定的一个窗口。不支持全屏捕获、多窗口应用共享或自动遮罩私密窗口。
+- Windows 自动化与四语种文字、模拟语音链路已测试。不能据此推断真实云服务、硬件麦克风或所有平台已经验证。
+- Live 不支持任务委派；断线后只对支持的文字任务重新规划，不恢复完整语音会话。MCP 目前是本地只读检查，不支持出站工具执行。
+- 本地延迟面板不包含 Live 全链路数据。不要把回环模拟基准当作真实响应速度。
+
+完整差异见 [Freefall 功能与机制对照](docs/PARITY.md)。
+
+## 参与开发
+
+欢迎提交 Issue 或 Pull Request。请注明平台、版本、复现步骤，不要附带 API 密钥、私密截图或用户数据。提交前可运行：
+
+```sh
+cargo fmt --all -- --check
+cargo test --locked --workspace
+cargo run --locked -p skydive-protocol --bin export -- --check
+cd desktop
+npm test
+npm run build
 ```
 
-Select OpenAI-compatible, model `fixture`, and base URL
-`http://127.0.0.1:8775/v1`. Select a scratch Notepad window in Drive, leave
-screen sharing off, and hold the full-panel or Mini mic for three seconds.
-The fixture transcribes the WAV and proposes writing `WAV verified` to
-Notepad. The WAV override is available only in debug builds.
+[英文使用与 CLI 说明](README.en.md) · [品牌素材](docs/brand/README.md) · [MIT 许可证](LICENSE)
