@@ -101,6 +101,7 @@ $wav = Join-Path $Evidence 'shortcut-voice.wav'
 $document = Join-Path $Evidence "openskydive-shortcuts-$PID.txt"
 $log = Join-Path $Evidence 'v6-shortcut-mock.log'
 $errLog = Join-Path $Evidence 'v6-shortcut-mock-errors.log'
+$panelLog = Join-Path $Evidence 'shortcut-panel-errors.log'
 $env:OPENSKYDIVE_TEST_WAV = $wav
 $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $Evidence "shortcut-webview-$([guid]::NewGuid())"
 'Disposable shortcut test document' | Set-Content -LiteralPath $document
@@ -115,7 +116,7 @@ try {
         Get-Process notepad -ErrorAction SilentlyContinue |
             Where-Object { $_.MainWindowTitle -like "*openskydive-shortcuts-$PID*" } | Select-Object -First 1
     }
-    $panel = Start-Process $exe -WindowStyle Hidden -PassThru
+    $panel = Start-Process $exe -WindowStyle Hidden -RedirectStandardError $panelLog -PassThru
     $automation = [Windows.Automation.AutomationElement]
     $window = Wait-For 'native panel HWND' {
         $pidCondition = [Windows.Automation.PropertyCondition]::new($automation::ProcessIdProperty, $panel.Id)
@@ -160,7 +161,15 @@ try {
     } else {
         & "$PSScriptRoot/windows-sendinput.ps1" Talk
     }
-    $null = Wait-For 'voice action updated scratch document' { [ShortcutWindow]::ReadEditor($editorControl) -eq 'WAV verified' }
+    try {
+        $null = Wait-For 'voice action updated scratch document' { [ShortcutWindow]::ReadEditor($editorControl) -eq 'WAV verified' }
+    } catch {
+        Write-Host "Scratch document: $([ShortcutWindow]::ReadEditor($editorControl))"
+        $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
+            ForEach-Object { $_.Current.Name } | Where-Object { $_ } | ForEach-Object { Write-Host "Panel: $_" }
+        Get-Content -LiteralPath $panelLog | ForEach-Object { Write-Host "Native: $_" }
+        throw
+    }
     if ($Early) {
         if ($talk.HasExited) { throw 'The action was not observed before the hold-to-talk process released the keys' }
         if (-not (Select-String -LiteralPath $errLog -Pattern 'Mock early decision: complete' -Quiet)) { throw 'No early decision request' }

@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { MousePointer2 } from "lucide-react";
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createRoot } from "react-dom/client";
 import { Workspace } from "./workspace";
 import "./style.css";
@@ -18,9 +18,39 @@ function Overlay() {
   useEffect(() => {
     document.documentElement.classList.add("overlay");
     const subscription = listen<Scene>("highlight", event => setScene(event.payload));
+    void subscription.then(() => invoke("companion_ready")).catch(console.error);
     return () => { void subscription.then(unlisten => unlisten()); };
   }, []);
-  if (!scene) return null;
+  return scene ? <CompanionFlight key={scene.id} scene={scene} /> : null;
+}
+
+function CompanionFlight({ scene }: { scene: Scene }) {
+  const cursor = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const node = cursor.current;
+    if (!node) return;
+    let active = true;
+    function arrive() {
+      if (!active) return;
+      active = false;
+      void invoke("companion_arrived", { id: scene.id }).catch(console.error);
+    }
+    const animation = node.getAnimations()[0];
+    if (!animation) {
+      arrive();
+      return;
+    }
+    void animation.finished.then(arrive, () => {});
+    const fallback = window.setTimeout(() => {
+      if (!active) return;
+      node.style.animation = "none";
+      arrive();
+    }, 750);
+    return () => {
+      active = false;
+      window.clearTimeout(fallback);
+    };
+  }, [scene.id]);
   const [left, top, width, height] = scene.rect.map(value => `${value * 100}%`);
   const [start, mid, end] = scene.path.map(point => point.map(value => `${value * 100}%`));
   const flight = {
@@ -28,11 +58,9 @@ function Overlay() {
     "--mid-x": mid[0], "--mid-y": mid[1],
     "--end-x": end[0], "--end-y": end[1],
   } as CSSProperties;
-  return <div className="scene" key={scene.id}>
+  return <div className="scene">
     <div className="outline" style={{ left, top, width, height }} />
-    <div className="scene-flight" style={flight} onAnimationEnd={event => {
-      if (event.target === event.currentTarget) void invoke("companion_arrived", { id: scene.id }).catch(console.error);
-    }}>
+    <div className="scene-flight" style={flight} ref={cursor}>
       <MousePointer2 size={18} className="scene-pointer" aria-hidden />
       <div className="scene-buddy" data-left={scene.label_left}>
         <img src={avatar} alt="" />

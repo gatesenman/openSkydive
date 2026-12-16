@@ -71,9 +71,14 @@ async fn both_live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
                     assert_eq!(read(&mut socket).await["type"], "response.create");
                 }
                 ready.send(()).unwrap();
-                let changed = read(&mut socket).await;
+                let first = read(&mut socket).await;
+                let second = read(&mut socket).await;
+                let (changed, mic) = if first.to_string().contains("/9gA/9k=") {
+                    (first, second)
+                } else {
+                    (second, first)
+                };
                 assert!(changed.to_string().contains("/9gA/9k="));
-                let mic = read(&mut socket).await;
                 if openai {
                     assert_eq!(mic["type"], "input_audio_buffer.append");
                     assert_eq!(mic["audio"], "AQIDBA==");

@@ -27,6 +27,23 @@ use tokio::sync::{mpsc, oneshot, watch};
 struct Session(Mutex<Option<Arc<Task>>>, Mutex<()>);
 
 #[derive(Default)]
+struct OverlayReady {
+    ready: AtomicBool,
+    changed: tokio::sync::Notify,
+}
+
+impl OverlayReady {
+    async fn wait(&self) {
+        let changed = self.changed.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        if !self.ready.load(Ordering::Acquire) {
+            changed.await;
+        }
+    }
+}
+
+#[derive(Default)]
 struct Task {
     stopped: Arc<AtomicBool>,
     takeover: AtomicBool,
@@ -462,6 +479,14 @@ async fn advance(
         .await
         .map_err(error)?
         .map_err(error)?;
+    let overlay_ready = app.state::<OverlayReady>();
+    task.until_cancelled(tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        overlay_ready.wait(),
+    ))
+    .await
+    .ok_or("Task was stopped")?
+    .map_err(|_| "Companion overlay is not ready")?;
     let state = app.state::<Session>();
     let session = state.0.lock().unwrap();
     if task.stopped.load(Ordering::SeqCst) || session.as_ref().is_none_or(|s| !Arc::ptr_eq(s, task))
@@ -502,6 +527,7 @@ async fn advance(
         proposal.mode.accepts_input() && !matches!(proposal.action, Action::Highlight { .. });
     let (arrived, arrival) = oneshot::channel();
     *task.companion.lock().unwrap() = executable.then(|| (proposal.id.clone(), arrived));
+    overlay.show().map_err(error)?;
     app.emit_to(
         "overlay",
         "highlight",
@@ -514,7 +540,6 @@ async fn advance(
         },
     )
     .map_err(error)?;
-    overlay.show().map_err(error)?;
     if executable {
         *task.pending.lock().unwrap() = Some(PendingStep {
             pending,
@@ -595,6 +620,14 @@ fn flight_geometry(
         ],
         path: [fractions(start), fractions(mid), fractions(end)],
         label_left,
+    }
+}
+
+#[tauri::command]
+fn companion_ready(window: WebviewWindow, state: tauri::State<'_, OverlayReady>) {
+    if window.label() == "overlay" {
+        state.ready.store(true, Ordering::Release);
+        state.changed.notify_waiters();
     }
 }
 
@@ -851,6 +884,7 @@ fn watch_shortcuts(app: AppHandle) {
 fn main() {
     tauri::Builder::default()
         .manage(Session::default())
+        .manage(OverlayReady::default())
         .manage(Perception::default())
         .manage(voice::Voice::default())
         .manage(voice::Speaker::default())
@@ -862,6 +896,7 @@ fn main() {
             approve,
             execute_automatic,
             live_mute,
+            companion_ready,
             companion_arrived,
             voice::voice_start,
             voice::voice_finish,

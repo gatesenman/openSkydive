@@ -478,6 +478,8 @@ async fn drive_live(
                         ensure!(response.is_none(), "Concurrent Live requests");
                         response = Some(tx);
                         if let Some(message) = startup_error.take() { bail!("{message}"); }
+                        let jpeg = camera.borrow_and_update().clone();
+                        if let Some(jpeg) = jpeg { wire.send_screen(jpeg).await?; }
                         wire.observe(&mut event).await?;
                     }
                     LiveCommand::Audio(bytes) => wire.send_audio(&bytes).await?,
