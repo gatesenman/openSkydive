@@ -110,6 +110,9 @@ enum BrainEvent {
     LiveNotice {
         text: String,
     },
+    LiveTranscript {
+        text: String,
+    },
     Error {
         message: String,
     },
@@ -132,6 +135,7 @@ pub struct BrainClient {
 pub enum LiveEvent {
     Audio(Vec<u8>),
     Notice(String),
+    Transcript(String),
     Interrupted,
 }
 
@@ -156,6 +160,7 @@ enum LiveCommand {
 enum LiveIo {
     Audio(Vec<u8>),
     Notice(String),
+    Transcript(String),
     Candidate(Result<Candidate>),
     Frame(Result<Option<Message>>),
 }
@@ -506,6 +511,9 @@ async fn drive_live(
                         BrainEvent::LiveNotice { text } => {
                             let _ = events.send(LiveEvent::Notice(text));
                         }
+                        BrainEvent::LiveTranscript { text } => {
+                            let _ = events.send(LiveEvent::Transcript(text));
+                        }
                         event => if let Some(response) = response.take() {
                             let _ = response.send(Ok(event));
                         } else if let BrainEvent::Error { message } = event {
@@ -696,6 +704,7 @@ async fn serve_session(
 ) -> Result<()> {
     let (outgoing, mut media) = mpsc::channel(16);
     let (notices, mut notice) = mpsc::channel(4);
+    let (transcripts, mut transcript) = watch::channel(String::new());
     let (interrupt, mut interrupted) = watch::channel(false);
     let mut live = if bootstrap.settings.provider.is_live() {
         match Live::connect(
@@ -703,6 +712,7 @@ async fn serve_session(
             outgoing.clone(),
             interrupt.clone(),
             notices.clone(),
+            transcripts.clone(),
             bootstrap.listen_first,
         )
         .await
@@ -735,6 +745,7 @@ async fn serve_session(
             event = async {
                 tokio::select! {
                     Some(payload) = media.recv(), if live.is_some() => LiveIo::Audio(payload),
+                    Ok(()) = transcript.changed(), if live.is_some() => LiveIo::Transcript(transcript.borrow_and_update().clone()),
                     incoming = receive_message(&mut wire) => LiveIo::Frame(incoming),
                 }
             } => event,
@@ -745,6 +756,10 @@ async fn serve_session(
                 continue;
             }
             LiveIo::Frame(incoming) => incoming?,
+            LiveIo::Transcript(text) => {
+                send(&mut wire, &BrainEvent::LiveTranscript { text }).await?;
+                continue;
+            }
             LiveIo::Candidate(_) | LiveIo::Notice(_) => unreachable!(),
         };
         let Some(message) = incoming else { break };
@@ -900,12 +915,14 @@ async fn serve_session(
                                 tokio::select! {
                                     Some(payload) = media.recv() => LiveIo::Audio(payload),
                                     Some(text) = notice.recv() => LiveIo::Notice(text),
+                                    Ok(()) = transcript.changed() => LiveIo::Transcript(transcript.borrow_and_update().clone()),
                                     candidate = &mut plan => LiveIo::Candidate(candidate),
                                     frame = receive_message(&mut wire) => LiveIo::Frame(frame),
                                 }
                             } => match event {
                                 LiveIo::Audio(payload) => send_live_audio(&mut wire, &payload, &mut audio_out, clock).await?,
                                 LiveIo::Notice(text) => send(&mut wire, &BrainEvent::LiveNotice { text }).await?,
+                                LiveIo::Transcript(text) => send(&mut wire, &BrainEvent::LiveTranscript { text }).await?,
                                 LiveIo::Candidate(candidate) => break candidate,
                                 LiveIo::Frame(frame) => match frame? {
                                     Some(Message::Binary(bytes)) => {
@@ -949,6 +966,7 @@ async fn serve_session(
                         outgoing.clone(),
                         interrupt.clone(),
                         notices.clone(),
+                        transcripts.clone(),
                         false,
                     )
                     .await

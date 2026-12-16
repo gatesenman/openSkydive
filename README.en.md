@@ -1,13 +1,14 @@
-[![openSkydive — Pick a window. Stay in control.](docs/brand/banner.png)](https://github.com/gatesenman/openSkydive)
-
 # openSkydive
 
 [简体中文](README.md) · [Releases](https://github.com/gatesenman/openSkydive/releases) · [Changelog](CHANGELOG.md) · [Privacy](PRIVACY.md) · [Security](SECURITY.md) · [MIT License](LICENSE)
 
-A floating desktop assistant for a window you choose. It can guide you,
-preview an action, or carry it out with local safety checks. The panel can
-collapse to Mini, and the companion cursor shows the destination before an
-action. Inspired by Freefall; this is an independent Rust/Tauri implementation.
+**Control your computer by voice in real time.** Choose a window and click the
+mic to start a Live conversation, or hold `Ctrl+Space` on Windows to give a
+push-to-talk command. The panel shows the transcript and action progress,
+and sensitive actions still require your approval. Inspired by Freefall;
+this is an independent Rust/Tauri implementation.
+
+<img src="docs/screenshots/voice.png" alt="Voice control in Notepad with the microphone, transcript, and action receipt" width="330">
 
 See [the design](docs/DESIGN.md) for the product and trust boundaries.
 
@@ -103,10 +104,11 @@ not proof that an arbitrary action had its intended effect.
 | OpenAI Realtime / Gemini Live | Task-scoped WebSocket, optional selected-window frames, opt-in microphone and direct PCM playback. |
 | Qwen Omni (experimental) | DashScope WebSocket with optional selected-window images, opt-in 16 kHz microphone audio and gated actions. Verified against a loopback mock. |
 
-Configure a model, optional base or WebSocket URL, and key in Settings. Keys
-are stored in the OS keychain. Live mic starts off; use the mic toggle to enable
-it. With an empty composer, send with the Live mic enabled to start listening
-for a spoken instruction. If the provider detects speech interrupting a
+Choose a provider in Settings to load its recommended model. Save a key if
+needed, then search the provider's model list or enter a model manually.
+Only Custom and some advanced connections need a URL. Keys are stored in the OS
+keychain. With a Live provider selected, click the central microphone to start
+listening for a spoken instruction. If the provider detects speech interrupting a
 response, playback and the current task stop; a new request starts a new
 session. Completed actions are not undone. Use headphones to avoid speaker
 feedback into the mic.
@@ -161,7 +163,7 @@ $env:OPENSKYDIVE_TEST_WAV = "$HOME/openskydive-test.wav"
 Start-Process target/debug/openskydive-desktop.exe
 ```
 
-Select OpenAI-compatible, model `fixture`, and base URL
+Select Custom (OpenAI-compatible), model `fixture`, and base URL
 `http://127.0.0.1:8775/v1`. Select a scratch Notepad window in Drive, leave
 screen sharing off, and hold the full-panel or Mini mic for three seconds.
 The fixture transcribes the WAV and proposes writing `WAV verified` to

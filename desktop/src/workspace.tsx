@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowUp, ChevronDown, CircleAlert, Eye, GripHorizontal, History, Maximize2, Mic, MicOff, Minus, Monitor, RefreshCw, ScanLine, Settings2, Square } from "lucide-react";
+import { ArrowUp, ChevronDown, CircleAlert, Eye, GripHorizontal, History, Maximize2, Mic, Minus, Monitor, RefreshCw, ScanLine, Settings2, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Conversation, Welcome } from "./conversation";
 import { useFloatingWindow } from "./floating";
@@ -14,7 +14,7 @@ import { PolicyDialog } from "./policy";
 import type { Mode, Proposal, Status } from "./protocol";
 import { SettingsDialog } from "./settings";
 import { useVoice } from "./voice";
-import { auditEntry, defaults, finishOnboarding, finishTurn, isLive, loadAudit, loadSettings, modelLabel, modes, needsOnboarding, providers, receiveUpdate, runsAutomatically, saveAudit, saveSettings, statusMessage } from "./workspace-state";
+import { auditEntry, finishOnboarding, finishTurn, isLive, loadAudit, loadSettings, modelLabel, modes, needsOnboarding, providers, receiveUpdate, runsAutomatically, saveAudit, saveSettings, selectProvider, statusMessage, usesCompatibleSpeech } from "./workspace-state";
 import type { PanelUpdate, Provider, TargetWindow, Theme, Turn } from "./workspace-state";
 
 const avatar = new URL("../icon.svg", import.meta.url).href;
@@ -24,6 +24,13 @@ const latencyStages = [
   ["frame_to_model", "Shared frame → planner response"],
 ] as const;
 type LatencyStage = typeof latencyStages[number][0];
+
+function VoiceMeter({ level }: { level: number }) {
+  return <span className="voice-meter" aria-hidden="true">
+    {[.35, .65, 1, .75, .5, .85, .4].map((weight, index) =>
+      <i key={index} style={{ height: 3 + Math.min(level * 3, 1) * weight * 18 }} />)}
+  </span>;
+}
 
 export function Workspace() {
   const [windows, setWindows] = useState<TargetWindow[]>([]);
@@ -46,6 +53,13 @@ export function Workspace() {
   const [busy, setBusy] = useState(false);
   const [resumable, setResumable] = useState<{ id: string; target: string }>();
   const [liveMic, setLiveMic] = useState(false);
+  const [textOpen, setTextOpen] = useState(false);
+  const [liveLevel, setLiveLevel] = useState(0);
+  const [liveTranscript, setLiveTranscript] = useState("");
+  const [speaking, setSpeaking] = useState(false);
+  const [replySpeaking, setReplySpeaking] = useState(false);
+  const speechTimer = useRef<number | undefined>(undefined);
+  const [voiceKey, setVoiceKey] = useState<"checking" | "ready" | "missing">("checking");
   const [notice, setNotice] = useState("");
   const [liveNotice, setLiveNotice] = useState("");
   const [latency, setLatency] = useState<Partial<Record<LatencyStage, number>>>({});
@@ -59,9 +73,23 @@ export function Workspace() {
   const perception = usePerception(target, setNotice);
   const selected = windows.find(window => window.id === target);
   const locked = !!active;
-  const voice = useVoice(nativeSettings, !!selected && !settingsOpen && !setupOpen && !inspectionOpen && !historyOpen && !policyOpen, setDraft,
+  const voice = useVoice(nativeSettings, !!selected && !settingsOpen && !setupOpen && !inspectionOpen && !historyOpen && !policyOpen, text => { setDraft(text); setTextOpen(true); },
     (text, capture) => dispatch(text, capture), setNotice);
+  const liveListening = locked && liveMic && isLive(settings.provider);
+  const running = turns.find(turn => turn.id === active)?.steps.find(step => step.status === "running");
   const status = t(voice.state === "starting" ? "Starting mic" : voice.state === "transcribing" ? "Transcribing" : voice.state ? "Listening" : locked && liveMic && isLive(settings.provider) ? "Live mic on" : busy ? "Working" : locked ? "Review step" : perception.frame ? "Watching" : perception.enabled ? "Starting preview" : "Ready");
+  const localSpeech = usesCompatibleSpeech(settings.provider) && /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(settings.endpoint.trim());
+
+  useEffect(() => {
+    let disposed = false;
+    setVoiceKey("checking");
+    if (settingsOpen || setupOpen) return;
+    void invoke<boolean>("provider_has_key", { settings: nativeSettings }).then(
+      value => { if (!disposed) setVoiceKey(value ? "ready" : "missing"); },
+      () => { if (!disposed) setVoiceKey("missing"); },
+    );
+    return () => { disposed = true; };
+  }, [settings.provider, settings.endpoint, settingsOpen, setupOpen]);
 
   async function refresh() {
     try {
@@ -81,15 +109,29 @@ export function Workspace() {
       setActive(undefined);
       setBusy(false);
       setLiveNotice("");
+      setLiveMic(false);
+      setLiveLevel(0);
+      setSpeaking(false);
+      window.clearTimeout(speechTimer.current);
       setResumable(previous => payload ? (run ?? previous) : undefined);
       perception.stop();
       if (run) edit(run.id, turn => finishTurn(turn, "stopped", statusMessage.stopped));
     });
     const liveErrors = listen<string>("live-audio-error", event => setNotice(event.payload));
     const liveNotices = listen<string>("live-notice", event => setLiveNotice(event.payload));
+    const liveLevels = listen<number>("live-level", ({ payload }) => setLiveLevel(payload));
+    const liveTranscripts = listen<string>("live-transcript", ({ payload }) => setLiveTranscript(payload));
+    const liveSpeaking = listen("live-speaking", () => {
+      setSpeaking(true);
+      window.clearTimeout(speechTimer.current);
+      speechTimer.current = window.setTimeout(() => setSpeaking(false), 550);
+    });
     const latencySamples = listen<{ stage: LatencyStage; ms: number }>("task-latency", ({ payload }) =>
       setLatency(previous => ({ ...previous, [payload.stage]: payload.ms })));
-    return () => { for (const listener of [subscription, liveErrors, liveNotices, latencySamples]) void listener.then(unlisten => unlisten()); };
+    return () => {
+      window.clearTimeout(speechTimer.current);
+      for (const listener of [subscription, liveErrors, liveNotices, liveLevels, liveTranscripts, liveSpeaking, latencySamples]) void listener.then(unlisten => unlisten());
+    };
   }, []);
   useEffect(() => { saveSettings(settings); }, [settings]);
   useEffect(() => { document.documentElement.lang = language; }, [language]);
@@ -120,8 +162,9 @@ export function Workspace() {
           if (next.proposal?.mode === "drive" || next.proposal?.mode === "background" || !next.proposal) current.current = undefined;
         }
         if (next.status === "done" && next.note && settings.spoken_reply !== "off" && !voice.state) {
+          setReplySpeaking(true);
           void invoke("speak_reply", { settings: nativeSettings, text: t(next.note), provider: settings.spoken_reply === "provider" })
-            .catch(error => setNotice(String(error)));
+            .catch(error => setNotice(String(error))).finally(() => setReplySpeaking(false));
         }
         return;
       }
@@ -141,7 +184,7 @@ export function Workspace() {
     } finally { if (revision.current === run.revision) setBusy(false); }
   }
 
-  function start(request: string, listenFirst = false, voiceCapture?: number) {
+  function start(request: string, listenFirst = false, voiceCapture?: number, useLiveMic = liveMic) {
     if (!selected || !request.trim()) return;
     const previous = active;
     const id = String(++revision.current);
@@ -152,6 +195,7 @@ export function Workspace() {
     setDraft("");
     setNotice("");
     setLiveNotice("");
+    if (listenFirst) setLiveTranscript("");
     setTurns(turns => [
       ...turns.map(turn => turn.id === previous
         ? finishTurn(turn, "stopped", "Redirected. Completed actions were not undone.")
@@ -160,7 +204,7 @@ export function Workspace() {
     ]);
     setActive(id);
     void perform(run, async () => {
-      const update = await invoke<PanelUpdate>("propose", { request: { window: target, request, mode }, settings: nativeSettings, liveMic, listenFirst, voiceCapture });
+      const update = await invoke<PanelUpdate>("propose", { request: { window: target, request, mode }, settings: nativeSettings, liveMic: useLiveMic, listenFirst, voiceCapture });
       await apply(run, update);
     });
   }
@@ -218,19 +262,39 @@ export function Workspace() {
     catch (error) { setNotice(String(error)); }
   }
 
-  const mic = settings.provider === "open_ai" ? <button type="button" className="icon-button tool-button"
-    aria-label={t("Hold to talk")} aria-pressed={!!voice.state} title={t("Hold to talk · Ctrl+Space on Windows")} disabled={!selected}
-    onPointerDown={event => { if (event.button === 0) { event.currentTarget.setPointerCapture(event.pointerId); voice.start(); } }}
-    onPointerUp={voice.finish} onPointerCancel={voice.finish} onLostPointerCapture={voice.finish}
-    onKeyDown={event => { if (event.key === " " && !event.repeat) { event.preventDefault(); voice.start(); } }}
-    onKeyUp={event => { if (event.key === " ") { event.preventDefault(); voice.finish(); } }}
-  ><Mic size={16} /></button> : isLive(settings.provider) ? <button type="button" className="icon-button tool-button"
-    aria-label={t("Live microphone")} aria-pressed={liveMic} title={t(liveMic ? "Mute Live mic" : "Enable mic during Live tasks")}
-    onClick={() => {
-      setLiveMic(!liveMic);
-      void invoke("live_mute", { muted: liveMic }).catch(error => setNotice(String(error)));
-    }}
-  >{liveMic ? <Mic size={16} /> : <MicOff size={16} />}</button> : null;
+  const needsVoiceSetup = !(isLive(settings.provider) || usesCompatibleSpeech(settings.provider)) ||
+    (voiceKey === "missing" && !localSpeech && !(isLive(settings.provider) && settings.endpoint.trim()));
+  function toggleVoice() {
+    if (liveListening) { void stop(); return; }
+    if (voice.state) { voice.finish(); return; }
+    if (needsVoiceSetup) {
+      if (floating.collapsed) void floating.toggle();
+      setSettingsOpen(true);
+      return;
+    }
+    if (voiceKey === "checking") return;
+    if (!selected) { setNotice("Choose a window before speaking."); return; }
+    if (isLive(settings.provider)) {
+      if (locked) {
+        setLiveMic(true);
+        void invoke("live_mute", { muted: false }).catch(error => setNotice(String(error)));
+      } else {
+        setLiveMic(true);
+        start("Listen for my spoken instruction.", true, undefined, true);
+      }
+    } else voice.start();
+  }
+  const listening = !!voice.state && voice.state !== "transcribing" || liveListening;
+  const transcript = isLive(settings.provider) ? liveTranscript : voice.transcript;
+  const announcing = speaking || replySpeaking;
+  const voiceAction = voice.state || liveListening ? "Stop listening" : needsVoiceSetup ? "Set up voice" : "Start listening";
+  const voiceStatus = running
+    ? ["type_text", "set_value"].includes(running.proposal.action.kind) ? "Typing…" : ["click", "double_click", "invoke"].includes(running.proposal.action.kind) ? "Clicking…" : "Acting…"
+    : announcing ? "Speaking" : voice.state === "starting" ? "Starting mic" : listening ? "Listening" : voice.state === "transcribing" ? "Transcribing" : busy ? "Working" : "";
+  function mic(compact = false) {
+    return <button type="button" className={compact ? "voice-orb compact" : "voice-orb"} aria-label={t(voiceAction)}
+      title={t(voiceAction)} aria-pressed={listening} disabled={voiceKey === "checking" && !listening && !needsVoiceSetup} onClick={toggleVoice}><Mic size={compact ? 17 : 30} /></button>;
+  }
 
   return (
     <LanguageContext.Provider value={language}>
@@ -238,12 +302,12 @@ export function Workspace() {
       {floating.collapsed ? <section className="mini-pill" aria-label={t("openSkydive mini mode")} onPointerDown={event => {
         if (event.button === 0 && !(event.target as HTMLElement).closest("button")) floating.drag();
       }}>
-        <img src={avatar} alt="" />
+        {mic(true)}
+        <VoiceMeter level={listening ? liveListening ? liveLevel : voice.level : 0} />
         <div className="mini-caption" role="status">
           <strong>{status}</strong>
           <span>{selected?.title ?? "openSkydive"}</span>
         </div>
-        {mic}
         <button type="button" className="icon-button" title={t("Stop or clear the highlight")} aria-label={t("Stop task")} onClick={() => void stop()}><Square size={13} fill="currentColor" /></button>
         <button type="button" className="icon-button" title={t("Open full chat")} aria-label={t("Expand from mini mode")} disabled={floating.moving} onClick={() => void floating.toggle()}><Maximize2 size={14} /></button>
       </section> : <>
@@ -257,9 +321,23 @@ export function Workspace() {
           <button type="button" className="icon-button" aria-label={t("Settings")} disabled={locked} onClick={() => setSettingsOpen(true)}><Settings2 size={17} /></button>
           <button type="button" className="icon-button" aria-label={t("Switch to mini mode")} title={t("Mini mode")} disabled={floating.moving} onClick={() => void floating.toggle()}><Minus size={17} /></button>
         </header>
+        <section className="voice-home" data-active={listening}>
+          {!turns.length && <h1>{t("Control your computer by voice")}</h1>}
+          <div className="voice-controls">
+            {mic()}
+            <VoiceMeter level={listening ? liveListening ? liveLevel : voice.level : 0} />
+          </div>
+          <div className="voice-feedback" role="status">
+            <strong>{t(voiceStatus || voiceAction)}{running && selected ? ` · ${running.element || selected.title}` : ""}</strong>
+            {!running && selected && <span className="voice-target" title={selected.title}>{selected.title}</span>}
+            {announcing && <span>{t(liveListening ? "Speak to interrupt" : "Hold Ctrl+Space to interrupt")}</span>}
+            {transcript && <span className="voice-transcript" aria-label={t("Voice transcript")}>{transcript}</span>}
+          </div>
+          {!listening && !running && !announcing && <small>{t(needsVoiceSetup ? "Set up a voice provider, or try Offline demo with text." : isLive(settings.provider) ? "Click the mic for a live conversation." : "Hold to talk · Ctrl+Space on Windows")}</small>}
+        </section>
         <main className="chat" ref={chat}>
-          {!turns.length ? <Welcome target={selected?.title} demo={settings.provider === "demo"} suggest={request => { setDraft(request); textarea.current?.focus(); }} /> :
-            turns.map(turn => <Conversation key={turn.id} turn={turn} busy={busy && active === turn.id} active={active === turn.id} decide={decide} />)}
+          {!turns.length && settings.provider === "demo" && <Welcome target={selected?.title} demo suggest={request => { setDraft(request); setTextOpen(true); requestAnimationFrame(() => textarea.current?.focus()); }} />}
+          {turns.map(turn => <Conversation key={turn.id} turn={turn} busy={busy && active === turn.id} active={active === turn.id} decide={decide} />)}
         </main>
         <footer className="composer-wrap">
           {resumable?.target === target && !locked && !isLive(settings.provider) &&
@@ -275,15 +353,19 @@ export function Workspace() {
           {notice && <p className="notice" role="status"><CircleAlert size={13} /> {t(notice)}</p>}
           {liveNotice && <p className="notice" role="status">{t("Live assistant:")} {t(liveNotice)}</p>}
           <form className="composer" onSubmit={event => { event.preventDefault(); send(); }}>
-            <textarea ref={textarea} aria-label={t("Message")} rows={2} placeholder={t(locked ? "Change direction…" : "Ask me to do something…")} maxLength={2000} value={draft}
+            <button type="button" className="text-toggle" aria-expanded={textOpen} onClick={() => {
+              if (!textOpen) requestAnimationFrame(() => textarea.current?.focus());
+              setTextOpen(!textOpen);
+            }}><ChevronDown size={13} />{t("Type instead")}</button>
+            {textOpen && <textarea ref={textarea} aria-label={t("Message")} rows={2} placeholder={t(locked ? "Change direction…" : "Ask me to do something…")} maxLength={2000} value={draft}
               onChange={event => setDraft(event.target.value)} onKeyDown={event => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); }
-              }} />
+              }} />}
             <div className="composer-tools">
               <label className="picker model-picker" title={t(modelLabel(settings))}>
                 <select aria-label={t("Model provider")} value={settings.provider} disabled={locked || !!voice.state} onChange={event => {
                   const provider = event.target.value as Provider;
-                  setSettings({ ...defaults, show_image: settings.show_image, language: settings.language, provider });
+                  setSettings(selectProvider(settings, provider));
                   if (provider !== "demo") setSettingsOpen(true);
                 }}>
                   {providers.map(([value, label]) => <option key={value} value={value}>{t(value === settings.provider ? modelLabel(settings) : label)}</option>)}
@@ -311,11 +393,10 @@ export function Workspace() {
                 }}>{t(label)}</button>)}
               </div>
               <div className="flex items-center gap-2">
-                {mic}
                 {locked ? <>
                   {!!draft.trim() && <button className="button secondary redirect-button" type="submit">{t("Redirect")}</button>}
                   <button className="send-button stop-button" type="button" aria-label={t("Stop task")} title={t("Stop task · Esc twice")} onClick={() => void stop()}><Square size={15} fill="currentColor" /></button>
-                </> : <button className="send-button" type="submit" aria-label={draft.trim() ? t("Send message") : t("Start Live listening")} disabled={!target || (!draft.trim() && !(isLive(settings.provider) && liveMic))}><ArrowUp size={19} strokeWidth={2.4} /></button>}
+                </> : textOpen && <button className="send-button" type="submit" aria-label={t("Send message")} disabled={!target || !draft.trim()}><ArrowUp size={19} strokeWidth={2.4} /></button>}
               </div>
             </div>
           </form>

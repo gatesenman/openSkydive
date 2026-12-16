@@ -25,6 +25,7 @@ pub(crate) async fn live_audio(
     mut muted: watch::Receiver<bool>,
     output: mpsc::Receiver<Vec<u8>>,
     error: impl Fn(String) + Send + Sync + 'static,
+    level: impl Fn(f32) + Send + Sync + 'static,
 ) -> Result<()> {
     struct SilenceOnDrop(Arc<AtomicBool>);
     impl Drop for SilenceOnDrop {
@@ -67,6 +68,7 @@ pub(crate) async fn live_audio(
             let _ = recorded.send(());
         })?;
     let result = async {
+        let mut frames = 0u32;
         loop {
             let on = !*muted.borrow_and_update();
             listen.send_replace(if on { Signal::Listen } else { Signal::Finish });
@@ -79,7 +81,11 @@ pub(crate) async fn live_audio(
                 frame = input.recv() => {
                     let frame = frame.context("Live microphone ended")?;
                     ensure!(!failed.load(Ordering::Relaxed), "Live microphone overran or stopped");
-                    if !*muted.borrow() { client.audio(&frame).await?; }
+                    if !*muted.borrow() {
+                        if frames.is_multiple_of(5) { level(signal_level(&frame)); }
+                        frames = frames.wrapping_add(1);
+                        client.audio(&frame).await?;
+                    }
                 }
             }
         }
@@ -361,6 +367,20 @@ fn emit(app: &AppHandle, id: u64, state: &'static str, text: String) {
     let _ = app.emit_to("main", "voice-update", Update { id, state, text });
 }
 
+fn signal_level(pcm: &[u8]) -> f32 {
+    pcm.chunks_exact(2)
+        .map(|bytes| f32::from(i16::from_le_bytes([bytes[0], bytes[1]])).abs() / 32768.0)
+        .fold(0.0, f32::max)
+}
+
+fn emit_level(app: &AppHandle, id: u64, pcm: &[u8]) {
+    let _ = app.emit_to(
+        "main",
+        "voice-level",
+        serde_json::json!({ "id": id, "level": signal_level(pcm) }),
+    );
+}
+
 #[tauri::command]
 pub fn voice_start(
     window: WebviewWindow,
@@ -537,6 +557,9 @@ async fn capture_and_transcribe(
             "Microphone stream overran or stopped"
         );
         let end = app.state::<Voice>().detect(id, &mut endpoint, &payload);
+        if sent % 5 == 0 {
+            emit_level(app, id, &payload);
+        }
         client.audio(&payload).await?;
         sent += 1;
         if end || sent == MAX_CHUNKS {
@@ -595,6 +618,9 @@ async fn transcribe_fixture(
     let mut endpoint = Endpoint::default();
     let mut partial = PartialRequest::default();
     for (index, frame) in pcm.chunks(CHUNK_BYTES).enumerate() {
+        if index % 5 == 0 {
+            emit_level(app, id, frame);
+        }
         tokio::select! {
             biased;
             _ = signal.wait_for(|value| *value != Signal::Listen) => break,

@@ -1,4 +1,4 @@
-use crate::{Language, Provider, Settings};
+use crate::{Language, Settings};
 use anyhow::{Result, anyhow, ensure};
 use reqwest::{Client, Url, multipart};
 use serde::Deserialize;
@@ -25,7 +25,7 @@ pub(crate) struct Speech {
 impl Speech {
     pub(crate) fn new(settings: &Settings) -> Result<Self> {
         ensure!(
-            matches!(settings.provider, Provider::OpenAi),
+            settings.provider.supports_speech(),
             "Voice input needs an OpenAI-compatible provider"
         );
         let base = Url::parse(if settings.endpoint.trim().is_empty() {

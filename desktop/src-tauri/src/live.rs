@@ -71,6 +71,7 @@ impl Live {
         audio: mpsc::Sender<Vec<u8>>,
         interrupted: watch::Sender<bool>,
         notices: mpsc::Sender<String>,
+        transcript: watch::Sender<String>,
         listen_first: bool,
     ) -> Result<Self> {
         let qwen = matches!(settings.provider, Provider::QwenOmni);
@@ -181,6 +182,7 @@ impl Live {
                 format!("models/{model}")
             };
             json!({"setup":{"model":model,"generationConfig":{"responseModalities":["AUDIO"]},
+                "inputAudioTranscription":{},
                 "realtimeInputConfig":{"automaticActivityDetection":{"disabled":false},"activityHandling":"START_OF_ACTIVITY_INTERRUPTS"},
                 "systemInstruction":{"parts":[{"text":instructions}]},
                 "tools":[{"functionDeclarations":tools}]}})
@@ -206,6 +208,7 @@ impl Live {
                 &audio,
                 interrupted,
                 &calls,
+                transcript,
                 listen_first,
             )
             .await
@@ -356,10 +359,33 @@ async fn dispatch(
     audio: &mpsc::Sender<Vec<u8>>,
     interrupted: watch::Sender<bool>,
     calls: &mpsc::Sender<Result<ToolCall>>,
+    transcripts: watch::Sender<String>,
     mut first_speech: bool,
 ) -> Result<()> {
+    let mut transcript = String::new();
     loop {
         let event = next_event(read).await?;
+        if let Some(update) = event
+            .pointer("/serverContent/inputTranscription/text")
+            .and_then(Value::as_str)
+        {
+            append_transcript(&mut transcript, &transcripts, update, false);
+        } else if event["type"] == "conversation.item.input_audio_transcription.delta" {
+            if let Some(update) = event["delta"].as_str() {
+                append_transcript(&mut transcript, &transcripts, update, false);
+            }
+        } else if event["type"] == "conversation.item.input_audio_transcription.completed" {
+            if let Some(update) = event["transcript"].as_str() {
+                append_transcript(&mut transcript, &transcripts, update, true);
+            }
+        }
+        if event
+            .pointer("/serverContent/inputTranscription/finished")
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            transcript.clear();
+        }
         let speech = openai && event["type"] == "input_audio_buffer.speech_started";
         if speech && first_speech {
             first_speech = false;
@@ -402,6 +428,27 @@ async fn dispatch(
                 .try_send(Ok(call))
                 .context("Multiple unconsumed Live actions")?;
         }
+    }
+}
+
+fn append_transcript(
+    buffer: &mut String,
+    updates: &watch::Sender<String>,
+    text: &str,
+    complete: bool,
+) {
+    if complete {
+        buffer.clear();
+    }
+    let remaining = 2000usize.saturating_sub(buffer.chars().count());
+    buffer.extend(
+        text.chars()
+            .filter(|ch| !ch.is_control() || ch.is_whitespace())
+            .take(remaining),
+    );
+    updates.send_replace(buffer.clone());
+    if complete {
+        buffer.clear();
     }
 }
 

@@ -1,9 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
-import { Bot, LockKeyhole, Moon, Settings2, Shield, Sun, X } from "lucide-react";
+import { Bot, Moon, Settings2, Shield, Sun, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "./i18n";
-import { resolveLanguage, type LanguagePreference } from "./locale";
-import { defaults, isLive, onboardingSteps, providers, type Provider, type Settings, type TargetWindow, type Theme } from "./workspace-state";
+import type { LanguagePreference } from "./locale";
+import { ModelSettings } from "./model-settings";
+import { isLive, onboardingSteps, usesCompatibleSpeech, type Settings, type TargetWindow, type Theme } from "./workspace-state";
 
 const avatar = new URL("../icon.svg", import.meta.url).href;
 
@@ -16,9 +17,6 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, target,
 }) {
   const t = useTranslation();
   const dialog = useRef<HTMLDialogElement>(null);
-  const [secret, setSecret] = useState("");
-  const [notice, setNotice] = useState("");
-  const [saving, setSaving] = useState(false);
   const [readiness, setReadiness] = useState<{ desktop: string; microphone: string }>();
   const [checking, setChecking] = useState(false);
   const [remediation, setRemediation] = useState("");
@@ -28,16 +26,6 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, target,
   const show = (index: number) => !setup || step === index;
 
   useEffect(() => { dialog.current?.showModal(); }, []);
-
-  async function saveKey(key: string) {
-    setSaving(true);
-    try {
-      await invoke("save_key", { settings: { ...settings, language: resolveLanguage(settings.language) }, key });
-      setSecret("");
-      setNotice(key ? "Key saved in the OS keychain." : "Key removed from the OS keychain.");
-    } catch (error) { setNotice(String(error)); }
-    finally { setSaving(false); }
-  }
 
   async function checkReadiness() {
     setChecking(true);
@@ -81,6 +69,8 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, target,
         </header>
         <div className="settings-body">
           <section className="settings-section" hidden={!show(0)}>
+            {setup && <div className="onboarding-voice"><h3>{t("Say a command to control your computer")}</h3>
+              <p>{t("Try saying: Type hello in Notepad.")}</p></div>}
             <label htmlFor="language">{t("Language")}</label>
             <select className="field" id="language" value={settings.language} onChange={event =>
               setSettings({ ...settings, language: event.target.value as LanguagePreference })}>
@@ -129,30 +119,7 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, target,
           </section>}
           <section className="settings-section" hidden={!show(1)}>
             <h3><Bot size={17} />{t("Model provider")}</h3>
-            <fieldset disabled={saving} className="grid gap-3">
-              <label htmlFor="provider">{t("Provider")}</label>
-              <select className="field" id="provider" value={settings.provider} onChange={event => {
-                setSecret(""); setNotice("");
-                setSettings({ ...defaults, show_image: settings.show_image, language: settings.language, provider: event.target.value as Provider });
-              }}>
-                {providers.map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
-              </select>
-              {settings.provider === "demo" ? <p>{t("The offline demo runs locally and doesn’t need an API key.")}</p> : <>
-                <label htmlFor="model">{t("Model name")}</label>
-                <input className="field" id="model" value={settings.model} onChange={event => setSettings({ ...settings, model: event.target.value })} />
-                <label htmlFor="endpoint">{t(isLive(settings.provider) ? "WebSocket URL" : "Base URL")} <span className="muted">{t("(optional)")}</span></label>
-                <input className="field" id="endpoint" value={settings.endpoint} placeholder={t("Use provider default")} onChange={event => {
-                  setSecret(""); setNotice(""); setSettings({ ...settings, endpoint: event.target.value });
-                }} />
-                <label htmlFor="key"><LockKeyhole size={13} />{t("API key")}</label>
-                <div className="key-row">
-                  <input className="field" id="key" type="password" autoComplete="off" placeholder={t("Stored in the OS keychain")} value={secret} onChange={event => setSecret(event.target.value)} />
-                  <button type="button" className="button secondary" disabled={!secret} onClick={() => void saveKey(secret)}>{t("Save key")}</button>
-                  <button type="button" className="button ghost" onClick={() => void saveKey("")}>{t("Remove key")}</button>
-                </div>
-                {notice && <p role="status">{t(notice)}</p>}
-              </>}
-            </fieldset>
+            <ModelSettings settings={settings} setSettings={setSettings} visible={show(1)} />
           </section>
           <section className="settings-section" hidden={!show(2)}>
             <h3><Shield size={17} />{t("Privacy")}</h3>
@@ -168,7 +135,7 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, target,
             <p>{settings.provider === "demo"
               ? t("Offline demo does not send requests, window data, or audio to a model provider.")
               : t("The configured provider receives your requests, selected-window accessibility labels and values, and prior step results. It receives window images only when you enable screenshot sharing.")}</p>
-            {settings.provider === "open_ai" && <p>{t("Holding the mic sends audio for transcription. If you choose provider speech, reply text is sent for synthesis.")}</p>}
+            {usesCompatibleSpeech(settings.provider) && <p>{t("Holding the mic sends audio for transcription. If you choose provider speech, reply text is sent for synthesis.")}</p>}
             {isLive(settings.provider) && <p>{t("Unmuting the mic during a Live task streams audio to the configured provider. Local preview and local speech do not send images or audio.")}</p>}
             <p>{t("API keys are stored in the OS keychain and used to authenticate requests to the configured endpoint.")}</p>
           </section>
@@ -187,13 +154,13 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, target,
               setSettings({ ...settings, spoken_reply: event.target.value as Settings["spoken_reply"] })}>
               <option value="off">{t("Off")}</option>
               <option value="local">{t("Local · Windows speech")}</option>
-              {settings.provider === "open_ai" && <option value="provider">{t("OpenAI-compatible speech provider")}</option>}
+              {usesCompatibleSpeech(settings.provider) && <option value="provider">{t("OpenAI-compatible speech provider")}</option>}
             </select>
           </section>}
         </div>
         <footer className="settings-footer">{setup ? <>
-          <button type="button" className="button secondary" disabled={step === 0 || saving || testing} onClick={() => setStep(step - 1)}>{t("Back")}</button>
-          <button type="button" className="button primary" disabled={saving || checking || testing}
+          <button type="button" className="button secondary" disabled={step === 0 || testing} onClick={() => setStep(step - 1)}>{t("Back")}</button>
+          <button type="button" className="button primary" disabled={checking || testing}
             onClick={step === onboardingSteps.length - 1 ? setup.finish : () => setStep(step + 1)}>
             {step === onboardingSteps.length - 1 ? t("Finish setup") : t("Continue")}
           </button>

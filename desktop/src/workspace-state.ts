@@ -3,20 +3,43 @@ import type { LanguagePreference } from "./locale";
 
 export type Theme = "dark" | "light";
 export type TargetWindow = { id: string; title: string };
-export type Provider = "demo" | "open_ai" | "open_ai_responses" | "anthropic" | "gemini" | "gemini_computer_use" | "open_ai_realtime" | "gemini_live" | "qwen_omni";
+export type Provider = typeof providers[number][0];
 export type Settings = {
   provider: Provider; endpoint: string; model: string; share_image: boolean; show_image: boolean;
   spoken_reply: "off" | "local" | "provider";
   language: LanguagePreference;
 };
 export const defaults: Settings = {
-  provider: "demo", endpoint: "", model: "", share_image: false, show_image: true, spoken_reply: "off", language: "system",
+  provider: "open_router", endpoint: "", model: "google/gemini-3.1-flash-lite", share_image: false, show_image: true, spoken_reply: "off", language: "system",
 };
 export const providers = [
-  ["demo", "Offline demo"], ["open_ai", "OpenAI-compatible"], ["open_ai_responses", "OpenAI Responses"], ["anthropic", "Anthropic"], ["gemini", "Gemini"],
-  ["gemini_computer_use", "Gemini Computer Use"],
-  ["open_ai_realtime", "OpenAI Realtime"], ["gemini_live", "Gemini Live"], ["qwen_omni", "Qwen Omni (experimental)"],
+  ["open_router", "OpenRouter", "google/gemini-3.1-flash-lite", "https://openrouter.ai/keys"],
+  ["open_ai", "OpenAI", "gpt-4.1-mini", "https://platform.openai.com/api-keys"],
+  ["anthropic", "Anthropic", "claude-haiku-4-5", "https://console.anthropic.com/settings/keys"],
+  ["gemini", "Gemini", "gemini-2.5-flash", "https://aistudio.google.com/apikey"],
+  ["ollama", "Local (Ollama)", "qwen2.5vl:7b", ""],
+  ["codex", "ChatGPT plan (Codex CLI)", "default", ""],
+  ["demo", "Offline demo", "", ""],
+  ["qwen", "Qwen (DashScope)", "qwen-plus", "https://modelstudio.console.alibabacloud.com/"],
+  ["deep_seek", "DeepSeek", "deepseek-chat", "https://platform.deepseek.com/api_keys"],
+  ["moonshot", "Moonshot (Kimi)", "kimi-k2.5", "https://platform.moonshot.cn/console/api-keys"],
+  ["zhipu", "Zhipu GLM", "glm-4.7-flash", "https://open.bigmodel.cn/usercenter/apikeys"],
+  ["silicon_flow", "SiliconFlow", "Qwen/Qwen2.5-7B-Instruct", "https://cloud.siliconflow.cn/account/ak"],
+  ["open_ai_responses", "OpenAI Responses", "gpt-4.1-mini", "https://platform.openai.com/api-keys"],
+  ["gemini_computer_use", "Gemini Computer Use", "gemini-2.5-computer-use-preview-10-2025", "https://aistudio.google.com/apikey"],
+  ["open_ai_realtime", "OpenAI Realtime", "gpt-realtime", "https://platform.openai.com/api-keys"],
+  ["gemini_live", "Gemini Live", "gemini-2.5-flash-native-audio-preview-12-2025", "https://aistudio.google.com/apikey"],
+  ["qwen_omni", "Qwen Omni (experimental)", "qwen-omni-turbo-realtime", "https://modelstudio.console.alibabacloud.com/"],
+  ["custom", "Custom (OpenAI-compatible)", "", ""],
 ] as const;
+export const preset = (provider: Provider) => providers.find(([id]) => id === provider)!;
+export const usesCompatibleSpeech = (provider: Provider) => provider === "open_ai" || provider === "custom";
+export function selectProvider(settings: Settings, provider: Provider): Settings {
+  return { ...defaults, show_image: settings.show_image, language: settings.language, provider, model: preset(provider)[2] };
+}
+export function filterModels(models: string[], search: string) {
+  return models.filter(model => model.toLowerCase().includes(search.trim().toLowerCase()));
+}
 export const isLive = (provider: Provider) => provider === "open_ai_realtime" || provider === "gemini_live" || provider === "qwen_omni";
 export const modes: [Mode, string][] = [["guide", "Guide"], ["dry-run", "Dry-run"], ["background", "Background"], ["drive", "Drive"]];
 export const statusMessage: Record<Status, string> = {
@@ -91,7 +114,7 @@ export function saveAudit(entries: AuditEntry[], storage: Pick<Storage, "setItem
 }
 
 const settingsKey = "openSkydive.settings";
-const settingsVersion = 1;
+const settingsVersion = 2;
 const onboardingKey = "openSkydive.onboarding";
 
 export const onboardingSteps = ["Permissions", "Provider", "Data disclosure", "Local test"] as const;
@@ -117,13 +140,18 @@ function storedObject(raw: string | null): Record<string, unknown> {
 
 export function decodeSettings(raw: string | null): Settings {
   const stored = storedObject(raw);
-  const fields = stored.version === settingsVersion ? stored.settings : stored.version === undefined ? stored : null;
+  const fields = stored.version === settingsVersion || stored.version === 1 ? stored.settings : stored.version === undefined ? stored : null;
   if (!fields || typeof fields !== "object" || Array.isArray(fields)) return { ...defaults };
-  const candidate = fields as Partial<Settings>;
+  const candidate = fields as Partial<Settings> & { baseUrl?: unknown };
+  const endpoint = typeof candidate.endpoint === "string" ? candidate.endpoint : typeof candidate.baseUrl === "string" ? candidate.baseUrl : "";
+  let provider = providers.find(([id]) => id === candidate.provider)?.[0] ?? defaults.provider;
+  if (stored.version !== settingsVersion && provider === "open_ai" && endpoint.trim()) {
+    provider = endpoint.trim().replace(/\/+$/, "") === "https://api.openai.com/v1" ? "open_ai" : "custom";
+  }
   return {
-    provider: providers.find(([provider]) => provider === candidate.provider)?.[0] ?? defaults.provider,
-    endpoint: typeof candidate.endpoint === "string" ? candidate.endpoint : defaults.endpoint,
-    model: typeof candidate.model === "string" ? candidate.model : defaults.model,
+    provider,
+    endpoint,
+    model: typeof candidate.model === "string" && candidate.model.trim() ? candidate.model : preset(provider)[2],
     share_image: candidate.share_image === true,
     show_image: typeof candidate.show_image === "boolean" ? candidate.show_image : defaults.show_image,
     spoken_reply: candidate.spoken_reply === "local" || candidate.spoken_reply === "provider" ? candidate.spoken_reply : "off",
@@ -141,7 +169,7 @@ export function loadSettings(): Settings {
 
 export function saveSettings(settings: Settings, storage: Pick<Storage, "getItem" | "setItem"> = localStorage) {
   const { version } = storedObject(storage.getItem(settingsKey));
-  if (version !== undefined && version !== settingsVersion) return;
+  if (version !== undefined && version !== 1 && version !== settingsVersion) return;
   storage.setItem(settingsKey, JSON.stringify({ version: settingsVersion, settings }));
 }
 

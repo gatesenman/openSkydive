@@ -1,9 +1,9 @@
-param([string]$Evidence = (Join-Path $HOME 'e2e-evidence'), [switch]$Early, [switch]$Responses, [switch]$Qwen, [switch]$ComputerUse, [switch]$Inspection, [switch]$Onboarding, [switch]$FinalScreenshots, [ValidateSet('en', 'zh-CN', 'ja', 'ko')][string]$Language, [string]$DesktopExe)
+param([string]$Evidence = (Join-Path $HOME 'e2e-evidence'), [switch]$Early, [switch]$Responses, [switch]$Qwen, [switch]$ComputerUse, [switch]$Inspection, [switch]$Onboarding, [switch]$Presets, [switch]$FinalScreenshots, [ValidateSet('en', 'zh-CN', 'ja', 'ko')][string]$Language, [string]$DesktopExe)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $exe = if ($DesktopExe) { (Resolve-Path -LiteralPath $DesktopExe).Path } else { Join-Path $root 'target/debug/openskydive-desktop.exe' }
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-if ($FinalScreenshots -or $Language) { Add-Type -AssemblyName System.Drawing }
+if ($FinalScreenshots -or $Language -or $Presets) { Add-Type -AssemblyName System.Drawing }
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -44,7 +44,7 @@ function Named($Scope, $Name, $Type) {
 }
 
 function Save-FinalScreen($Name) {
-    if (-not ($FinalScreenshots -or $Language)) { return }
+    if (-not ($FinalScreenshots -or $Language -or $Presets)) { return }
     Start-Sleep -Milliseconds 300
     $rect = $window.Current.BoundingRectangle
     $size = [Drawing.Size]::new([int]$rect.Width, [int]$rect.Height)
@@ -52,8 +52,8 @@ function Save-FinalScreen($Name) {
     $graphics = [Drawing.Graphics]::FromImage($image)
     try {
         $graphics.CopyFromScreen([int]$rect.X, [int]$rect.Y, 0, 0, $size)
-        $prefix = if ($Language) { "i18n-$Language" } else { 'final' }
-        $image.Save((Join-Path $Evidence "$prefix-$Name.png"), [Drawing.Imaging.ImageFormat]::Png)
+        $file = if ($Presets) { "$Name.png" } elseif ($Language) { "i18n-$Language-$Name.png" } else { "final-$Name.png" }
+        $image.Save((Join-Path $Evidence $file), [Drawing.Imaging.ImageFormat]::Png)
     } finally {
         $graphics.Dispose()
         $image.Dispose()
@@ -61,7 +61,10 @@ function Save-FinalScreen($Name) {
 }
 
 function Press($Name) {
-    $node = Wait-For "button $Name" { Named $window $Name ([Windows.Automation.ControlType]::Button) }
+    $node = Wait-For "enabled button $Name" {
+        $button = Named $window $Name ([Windows.Automation.ControlType]::Button)
+        if ($button -and $button.Current.IsEnabled) { $button }
+    }
     $pattern = $null
     if ($node.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
         $pattern.Invoke()
@@ -188,7 +191,7 @@ try {
         if ($FinalScreenshots) {
             Mode 'Light'
             Press 'Done'
-            $null = Wait-For 'light workspace visible' { -not (Named $window 'Close settings') -and (Named $window 'Message') }
+            $null = Wait-For 'light workspace visible' { -not (Named $window 'Close settings') -and (Named $window 'Control your computer by voice') }
             Save-FinalScreen 'light'
         }
         return
@@ -234,16 +237,62 @@ try {
         Write-Host 'Inspection: accessible elements shown without the scratch editor value; overlay circle and arrow rendered and cleared'
         return
     }
-    Press 'Settings'
+    if ($Presets) { Press 'Set up voice' } else { Press 'Settings' }
+    if ($Presets) {
+        $null = Wait-For 'local brain connected' { Named $window 'Connected' }
+        $recommended = Wait-For 'recommended OpenRouter model' { Named $window 'Model name' ([Windows.Automation.ControlType]::Edit) }
+        if ($recommended.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ne 'google/gemini-3.1-flash-lite') {
+            throw 'OpenRouter did not default to the recommended model'
+        }
+        if (Named $window 'Base URL') { throw 'OpenRouter unexpectedly exposes a URL' }
+        Pick 'Provider' 'Custom (OpenAI-compatible)'
+        Fill 'Base URL' 'http://127.0.0.1:8777/presets/v1'
+        $null = Wait-For 'fixture key editor' {
+            if (Named $window 'Replace' ([Windows.Automation.ControlType]::Button)) { Press 'Replace' }
+            Named $window 'API key' ([Windows.Automation.ControlType]::Edit)
+        }
+        Fill 'API key' 'presets-fixture'
+        Press 'Save key'
+        $null = Wait-For 'key stored in OS keychain' { Named $window 'Saved in the OS keychain' }
+        Fill 'Search available models' 'search'
+        Pick 'Available models' 'fixture-search'
+        Press 'Test connection'
+        $null = Wait-For 'connection verified' { Named $window 'Connection successful. The model is listed by the provider.' }
+        Fill 'Model name' 'missing'
+        Press 'Test connection'
+        $null = Wait-For 'model missing' { Named $window ("The selected model is not in the provider" + [char]0x2019 + "s model list.") }
+        Press 'Replace'
+        Fill 'API key' 'presets-invalid'
+        Press 'Save key'
+        $null = Wait-For 'invalid key rejected' { Named $window 'The provider rejected this API key or its permissions.' }
+        Press 'Remove key'
+        $null = Wait-For 'fixture key removed' { Named $window 'Key removed from the OS keychain.' }
+        Pick 'Provider' 'Local (Ollama)'
+        if (Named $window 'API key') { throw 'Ollama unexpectedly asks for a key' }
+        Press 'Advanced connection settings'
+        Fill 'Base URL (optional)' 'http://127.0.0.1:8777'
+        Press 'Refresh models'
+        $null = Wait-For 'Ollama list loaded' { Named $window 'Available models' }
+        Press 'Advanced connection settings'
+        Press 'Test connection'
+        $null = Wait-For 'Ollama catalog verified' { Named $window 'Connection successful. The model is listed by the provider.' }
+        Save-FinalScreen 'settings-presets'
+        Write-Host 'Presets: OpenRouter default and local brain; key save and replacement; searchable models, successful connection, missing model, invalid key, and keyless Ollama verified'
+        return
+    }
     if ($Qwen) { Pick 'Provider' 'Qwen Omni (experimental)' }
     elseif ($ComputerUse) { Pick 'Provider' 'Gemini Computer Use' }
     elseif ($Responses) { Pick 'Provider' 'OpenAI Responses' }
-    else { Pick 'Provider' 'OpenAI-compatible' }
+    else { Pick 'Provider' 'Custom (OpenAI-compatible)' }
     Fill 'Model name' 'fixture'
     if ($Qwen) {
+        Press 'Advanced connection settings'
         Fill 'WebSocket URL (optional)' 'ws://127.0.0.1:8776/'
-    } else {
+    } elseif ($ComputerUse -or $Responses) {
+        Press 'Advanced connection settings'
         Fill 'Base URL (optional)' 'http://127.0.0.1:8777/v1'
+    } else {
+        Fill 'Base URL' 'http://127.0.0.1:8777/v1'
     }
     if ($Qwen -or $ComputerUse -or ($Early -and $FinalScreenshots)) {
         $share = Wait-For 'Share screenshots checkbox' {
@@ -255,7 +304,10 @@ try {
     }
     Press 'Done'
     Pick 'Target window' $editor.MainWindowTitle -Refresh
-    $null = Wait-For 'scratch Notepad selected' { Named $window $editor.MainWindowTitle.ToUpperInvariant() }
+    $null = Wait-For 'scratch Notepad selected' {
+        (Named $window $editor.MainWindowTitle.ToUpperInvariant() ([Windows.Automation.ControlType]::Text)) -or
+            (Named $window $editor.MainWindowTitle ([Windows.Automation.ControlType]::Text))
+    }
     Mode 'Drive'
     $editorControl = Wait-For 'Notepad editor control' {
         $editor.Refresh()
@@ -273,6 +325,8 @@ try {
         Pick 'Language' $fixture.choice
         $null = Wait-For 'localized settings' { Named $window $fixture.settings }
         Press $fixture.done
+        $textToggle = @{ 'en' = 'Type instead'; 'zh-CN' = (-join [char[]](0x6539,0x7528,0x6587,0x5B57)); 'ja' = (-join [char[]](0x30C6,0x30AD,0x30B9,0x30C8,0x3067,0x5165,0x529B)); 'ko' = (-join [char[]](0xD14D,0xC2A4,0xD2B8,0xB85C,0x20,0xC785,0xB825)) }
+        Press $textToggle[$Language]
         $null = Wait-For 'localized workspace' { Named $window $fixture.message }
         Save-FinalScreen 'floating'
         Mode $fixture.background
@@ -290,6 +344,7 @@ try {
         Write-Host "i18n ${Language}: localized settings and approval; typed and mock-STT PTT writes verified in Notepad"
         return
     }
+    Press 'Type instead'
     if ($ComputerUse) {
         Fill 'Message' 'type Computer Use verified'
         Press 'Send message'
@@ -381,6 +436,10 @@ try {
         if (-not (Select-String -LiteralPath $errLog -Pattern 'Mock early decision: complete' -Quiet)) { throw 'No early decision request' }
         if (@(Select-String -LiteralPath $errLog -Pattern 'Mock STT:').Count -ne 2) { throw 'Expected two partial transcriptions and no final transcription before the write' }
         Write-Host 'Early PTT: Notepad write verified while SendInput Ctrl+Space is still held'
+        if ($FinalScreenshots) {
+            $null = Wait-For 'voice transcript visible' { Named $window 'Voice transcript' }
+            Save-FinalScreen 'voice'
+        }
         $talk.WaitForExit()
         if ($talk.ExitCode) { throw "Hold-to-talk input failed (exit $($talk.ExitCode))" }
     }

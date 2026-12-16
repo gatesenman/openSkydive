@@ -15,6 +15,22 @@ def write_fixture(path, early):
 
 
 class Mock(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/presets/v1/models":
+            if self.headers.get("Authorization") != "Bearer presets-fixture":
+                self.send_error(401)
+                return
+            body = {"data": [{"id": "fixture-recommended"}, {"id": "fixture-search"}]}
+        elif self.path == "/api/tags":
+            body = {"models": [{"name": "llama3.2:3b"}, {"name": "qwen2.5vl:7b"}]}
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(body).encode())
+
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         if self.path == "/v1/audio/transcriptions":

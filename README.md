@@ -1,12 +1,10 @@
-[![openSkydive — Pick a window. Stay in control.](docs/brand/banner.png)](https://github.com/gatesenman/openSkydive)
-
 # openSkydive
 
 [![CI](https://github.com/gatesenman/openSkydive/actions/workflows/ci.yml/badge.svg)](https://github.com/gatesenman/openSkydive/actions/workflows/ci.yml)
 [![Releases](https://img.shields.io/github/v/release/gatesenman/openSkydive)](https://github.com/gatesenman/openSkydive/releases)
 [![MIT License](https://img.shields.io/badge/License-MIT-8667C7)](LICENSE)
 
-**选一个窗口，用文字或语音和桌面助手协作；下一步看得见，关键操作由你批准。**
+**实时语音控制电脑。** 选中一个窗口，点麦克风开始 Live 对话，或按住 Windows 的 `Ctrl+Space` 说出指令。悬浮窗显示听到的内容和正在执行的步骤；关键操作仍由你批准。
 
 [English](README.en.md) · [下载安装](https://github.com/gatesenman/openSkydive/releases) · [更新日志](CHANGELOG.md) · [v0.1.0 发布说明](docs/RELEASE_NOTES_v0.1.0.md)
 
@@ -15,6 +13,8 @@ openSkydive 受 [Freefall](docs/PARITY.md) 启发，是独立的 Rust/Tauri 开�
 ## 截图演示
 
 以下是 Windows 实机界面。演示使用测试记事本和本地模拟服务，不需要真实 API 密钥。
+
+<img src="docs/screenshots/voice.png" alt="语音控制记事本：麦克风、转写和操作记录" width="330">
 
 | 悬浮助手 | 审批与倒计时 | 首次引导 |
 | :---: | :---: | :---: |
@@ -71,7 +71,7 @@ Windows 下启动 `target/debug/openskydive-desktop.exe`，保留同目录的 `o
 
 ## 模型、语音与快捷键
 
-在设置中选择提供商，填写模型名称、API 密钥及可选的 HTTP 或 WebSocket 地址。密钥保存在操作系统钥匙串中。正常使用不必在环境变量中保存密钥。
+在设置中选择提供商，应用会填入推荐模型。按需保存 API 密钥后，可搜索服务商返回的模型列表，或手动输入模型名称。只有自定义接口和部分高级连接选项需要填写地址。密钥保存在操作系统钥匙串中。
 
 | 提供商 | 能力 |
 | --- | --- |

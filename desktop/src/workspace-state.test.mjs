@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { languages, localCommand, resolveLanguage } from "./locale.ts";
 import { messageKeys, translate, translateIntent } from "./messages.ts";
-import { auditEntry, decodeSettings, defaults, finishOnboarding, loadAudit, needsOnboarding, onboardingSteps, saveAudit, saveSettings } from "./workspace-state.ts";
+import { auditEntry, decodeSettings, defaults, filterModels, finishOnboarding, loadAudit, needsOnboarding, onboardingSteps, providers, saveAudit, saveSettings, selectProvider } from "./workspace-state.ts";
 
-test("reads legacy settings and migrates them to version 1 without storing extra fields", () => {
+test("reads legacy settings and migrates them to version 2 without storing extra fields", () => {
   let raw = JSON.stringify({ ...defaults, provider: "gemini_live", endpoint: "wss://example.invalid", key: "test-only" });
   const settings = decodeSettings(raw);
   assert.equal(settings.provider, "gemini_live");
@@ -12,7 +12,7 @@ test("reads legacy settings and migrates them to version 1 without storing extra
   assert.equal(settings.language, "system");
   assert.equal(Object.hasOwn(settings, "key"), false);
   saveSettings(settings, { getItem: () => raw, setItem: (_key, value) => { raw = value; } });
-  assert.deepEqual(JSON.parse(raw), { version: 1, settings });
+  assert.deepEqual(JSON.parse(raw), { version: 2, settings });
   assert.deepEqual(decodeSettings(raw), settings);
 });
 
@@ -63,9 +63,28 @@ test("first-run setup is remembered separately from provider preferences", () =>
 test("invalid values do not opt into media or replace a future version", () => {
   assert.deepEqual(decodeSettings('{'), defaults);
   assert.deepEqual(decodeSettings('{"provider":"unsupported","share_image":"true","spoken_reply":true}'), defaults);
-  const future = '{"version":2,"settings":{"share_image":true}}';
+  const future = '{"version":3,"settings":{"share_image":true}}';
   assert.deepEqual(decodeSettings(future), defaults);
   saveSettings(defaults, { getItem: () => future, setItem: () => assert.fail("overwrote future version") });
+});
+
+test("presets follow the reference order, select a recommendation, and reset outbound screen consent", () => {
+  assert.deepEqual(providers.slice(0, 7).map(([id]) => id), ["open_router", "open_ai", "anthropic", "gemini", "ollama", "codex", "demo"]);
+  assert.equal(providers.at(-1)[0], "custom");
+  assert.equal(defaults.provider, "open_router");
+  const selected = selectProvider({ ...defaults, share_image: true, model: "old", endpoint: "https://example.invalid" }, "ollama");
+  assert.equal(selected.model, "qwen2.5vl:7b");
+  assert.equal(selected.endpoint, "");
+  assert.equal(selected.share_image, false);
+  assert.deepEqual(filterModels(["google/gemini", "qwen:7b", "qwen:14b"], " QWEN:7 "), ["qwen:7b"]);
+});
+
+test("a legacy compatible endpoint and its model survive as a Custom preset", () => {
+  const settings = decodeSettings('{"version":1,"settings":{"provider":"open_ai","baseUrl":"http://127.0.0.1:8080/v1","model":"local"}}');
+  assert.equal(settings.provider, "custom");
+  assert.equal(settings.endpoint, "http://127.0.0.1:8080/v1");
+  assert.equal(settings.model, "local");
+  assert.equal(decodeSettings('{"provider":"open_ai","endpoint":"https://api.openai.com/v1/"}').provider, "open_ai");
 });
 
 test("audit history persists only bounded receipt metadata and ignores previews", () => {

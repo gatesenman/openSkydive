@@ -171,6 +171,11 @@ async fn live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
                     assert_eq!(mic["realtimeInput"]["audio"]["data"], "AQIDBA==");
                     send(&mut socket, json!({"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"BQYHCA=="}}]}}})).await;
                 }
+                send(&mut socket, if openai {
+                    json!({"type":"conversation.item.input_audio_transcription.delta","delta":"Click Send"})
+                } else {
+                    json!({"serverContent":{"inputTranscription":{"text":"Click Send"}}})
+                }).await;
                 for (name, args) in [
                     ("find", json!({"label":"Send message"})),
                     ("check", json!({"element":"field"})),
@@ -282,7 +287,8 @@ async fn live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
             });
             let mut received_audio = false;
             let mut received_notice = false;
-            for _ in 0..2 {
+            let mut received_transcript = false;
+            for _ in 0..3 {
                 match events.recv().await.unwrap() {
                     LiveEvent::Audio(pcm) => {
                         assert_eq!(pcm, [5, 6, 7, 8]);
@@ -292,10 +298,14 @@ async fn live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
                         assert_eq!(text, "Reading the current window");
                         received_notice = true;
                     }
+                    LiveEvent::Transcript(text) => {
+                        assert_eq!(text, "Click Send");
+                        received_transcript = true;
+                    }
                     LiveEvent::Interrupted => panic!("Unexpected interruption before proposal"),
                 }
             }
-            assert!(received_audio && received_notice);
+            assert!(received_audio && received_notice && received_transcript);
             let Step::Proposal(pending) = step.unwrap() else {
                 panic!("expected proposal");
             };

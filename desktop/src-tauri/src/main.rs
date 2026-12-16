@@ -10,6 +10,7 @@ use anyhow::{Context, Result};
 use openskydive_desktop::{
     Provider, Settings,
     brain_link::{BrainClient, LiveEvent},
+    model_catalog::{self, CatalogError},
 };
 use perception::Perception;
 use serde::{Deserialize, Serialize};
@@ -153,21 +154,75 @@ async fn list_windows(window: WebviewWindow) -> Result<Vec<Window>, String> {
 #[tauri::command]
 async fn save_key(window: WebviewWindow, settings: Settings, key: String) -> Result<(), String> {
     require_main(&window)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let entry = settings.entry().map_err(error)?;
-        let result = if key.is_empty() {
-            entry.delete_credential()
-        } else {
-            entry.set_password(&key)
-        };
-        match result {
-            Ok(()) => Ok(()),
-            Err(keyring::Error::NoEntry) if key.is_empty() => Ok(()),
-            Err(_) => Err("Cannot update the OS keychain".into()),
+    tauri::async_runtime::spawn_blocking(move || settings.save_key(key.trim()))
+        .await
+        .map_err(error)?
+        .map_err(|_| "Cannot update the OS keychain".into())
+}
+
+#[tauri::command]
+async fn provider_has_key(window: WebviewWindow, settings: Settings) -> Result<bool, String> {
+    require_main(&window)?;
+    tauri::async_runtime::spawn_blocking(move || settings.has_key())
+        .await
+        .map_err(error)?
+        .map_err(|_| "Cannot read the OS keychain".into())
+}
+
+#[tauri::command]
+async fn provider_models(
+    window: WebviewWindow,
+    settings: Settings,
+    test: bool,
+) -> Result<Vec<String>, CatalogError> {
+    require_main(&window).map_err(|_| CatalogError::Unavailable)?;
+    model_catalog::models(settings, test).await
+}
+
+#[tauri::command]
+async fn check_brain(window: WebviewWindow, mut settings: Settings) -> Result<(), String> {
+    require_main(&window)?;
+    settings.provider = Provider::Demo;
+    settings.endpoint.clear();
+    settings.model.clear();
+    settings.share_image = false;
+    BrainClient::spawn(settings)
+        .await
+        .map(drop)
+        .map_err(|_| "Local brain is not reachable".into())
+}
+
+#[tauri::command]
+fn open_provider_key_page(window: WebviewWindow, provider: Provider) -> Result<(), String> {
+    require_main(&window)?;
+    let url = match provider {
+        Provider::OpenRouter => "https://openrouter.ai/keys",
+        Provider::OpenAi | Provider::OpenAiResponses | Provider::OpenAiRealtime => {
+            "https://platform.openai.com/api-keys"
         }
-    })
-    .await
-    .map_err(error)?
+        Provider::Anthropic => "https://console.anthropic.com/settings/keys",
+        Provider::Gemini | Provider::GeminiComputerUse | Provider::GeminiLive => {
+            "https://aistudio.google.com/apikey"
+        }
+        Provider::Qwen | Provider::QwenOmni => "https://modelstudio.console.alibabacloud.com/",
+        Provider::DeepSeek => "https://platform.deepseek.com/api_keys",
+        Provider::Moonshot => "https://platform.moonshot.cn/console/api-keys",
+        Provider::Zhipu => "https://open.bigmodel.cn/usercenter/apikeys",
+        Provider::SiliconFlow => "https://cloud.siliconflow.cn/account/ak",
+        _ => return Err("No key page for this provider".into()),
+    };
+    let command = if cfg!(windows) {
+        "explorer.exe"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(command)
+        .arg(url)
+        .spawn()
+        .map(drop)
+        .map_err(error)
 }
 
 fn dismiss(app: &AppHandle) {
@@ -460,22 +515,43 @@ fn start_live_audio(
     Ok(LiveAudio(tauri::async_runtime::spawn(async move {
         let (pcm, output) = mpsc::channel(8);
         let report = app.clone();
-        let audio = voice::live_audio(&planner, muted, output, move |message| {
-            let _ = report.emit_to("main", "live-audio-error", message);
-        });
+        let level = app.clone();
+        let audio = voice::live_audio(
+            &planner,
+            muted,
+            output,
+            move |message| {
+                let _ = report.emit_to("main", "live-audio-error", message);
+            },
+            move |value| {
+                let _ = level.emit_to("main", "live-level", value);
+            },
+        );
         tokio::pin!(audio);
         let mut audio_active = true;
         loop {
             tokio::select! {
                 biased;
                 event = events.recv() => match event {
-                    Ok(LiveEvent::Audio(chunk)) => { let _ = pcm.try_send(chunk); }
+                    Ok(LiveEvent::Audio(chunk)) => {
+                        if pcm.try_send(chunk).is_ok() {
+                            let _ = app.emit_to("main", "live-speaking", ());
+                        }
+                    }
                     Ok(LiveEvent::Notice(text)) => {
                         let state = app.state::<Session>();
                         let current = state.0.lock().unwrap();
                         if task.upgrade().is_some_and(|task| !task.stopped.load(Ordering::SeqCst)
                             && current.as_ref().is_some_and(|active| Arc::ptr_eq(active, &task))) {
                             let _ = app.emit_to("main", "live-notice", text);
+                        }
+                    }
+                    Ok(LiveEvent::Transcript(text)) => {
+                        let state = app.state::<Session>();
+                        let current = state.0.lock().unwrap();
+                        if task.upgrade().is_some_and(|task| !task.stopped.load(Ordering::SeqCst)
+                            && current.as_ref().is_some_and(|active| Arc::ptr_eq(active, &task))) {
+                            let _ = app.emit_to("main", "live-transcript", text);
                         }
                     }
                     Ok(LiveEvent::Interrupted) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
@@ -1292,6 +1368,10 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             list_windows,
             save_key,
+            provider_has_key,
+            provider_models,
+            check_brain,
+            open_provider_key_page,
             stop,
             propose,
             continue_task,
