@@ -130,7 +130,7 @@ exposed in the macOS app or that the Rust reference clients have GUI parity.
 | Python/Swift/Rust protocol and parser conformance | Partial | `protocol/README.md`, `tests/test_protocol_spec.py`, Swift tests and `clients/core/tests/` → Rust schema + TS generation, protocol round-trip and spawned child mocks; no cross-implementation Freefall wire test (not wire-compatible). |
 | Engine, policy, voice, latency and UI fixtures | Partial | `tests/`, `app/Tests/`, `app/Sources/FixtureApp/`, `clients/scripts/fake_brain.py` → Rust tests, HTTP/WS mocks, Calculator/Notepad UIA and SendInput/WAV E2E; real cloud/mobile/macOS voice and sustained multimedia stress not established. |
 | Native macOS 14+, Windows and Linux | Partial | `README.md`, `clients/README.md`: macOS flagship, experimental Windows/Linux clients vary by feature → Windows implementation, cross-platform Rust/Tauri structure without equivalent macOS AX/ScreenCaptureKit or Linux AT-SPI execution. |
-| Install/build, local stable signing, permissions and CI | Partial | `Makefile`, `scripts/install.sh`, `app/scripts/`, `.github/workflows/` → source build and a Windows/macOS/Ubuntu build-and-test matrix. Bundling stays disabled; no equivalent installer, release, or signing flow. Signed/notarized downloads are also on the reference's roadmap. |
+| Install/build, local stable signing, permissions and CI | Partial | `Makefile`, `scripts/install.sh`, `app/scripts/`, `.github/workflows/` → Windows NSIS, macOS DMG, and Ubuntu DEB build jobs with tag-triggered draft releases. No signing/notarization or equivalent local install script; non-Windows native use is not established. |
 
 ## Production priorities
 
@@ -153,9 +153,10 @@ The following gaps remain separate implementation work:
   in a deployment with configured servers are still unverified.
 - **Live tools, MCP, and pointer lane:** the Live lookups use UIA observations
   only; speech and planner delegation are separate contracts still to add.
-  MCP stdio inspection does not grant any action capability. Dexter needs an
-  explicitly scoped, masked frame source, an available inference server and
-  gesture-to-gate validation; existing overlay motion is not a replacement.
+  MCP stdio inspection does not grant any action capability. The local pointer
+  lane produces Guide highlights from accessibility labels. Dexter-style
+  visual inference still needs an explicitly scoped, masked frame source and
+  an available inference server.
 
 1. Prove concurrency with scripted PCM, changed frames, provider audio,
    and a gated tool before the input stream ends, for both Live adapters.

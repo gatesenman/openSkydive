@@ -16,6 +16,10 @@ Studio C++ Build Tools, Windows SDK, and WebView2. On macOS and Linux, see the
 [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Native window
 observation and Drive currently work only on Windows.
 
+CI is configured to upload unsigned Windows NSIS, macOS DMG, and Ubuntu DEB
+installers. A `v*` tag builds all three and creates a draft GitHub release
+for review. macOS and Linux bundles do not imply native observation support.
+
 ```sh
 cargo run -p openskydive -- doctor
 cargo run -p openskydive -- demo

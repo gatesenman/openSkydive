@@ -2,7 +2,10 @@ name: CI
 
 on:
   push:
+    branches:
+      - "**"
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -13,7 +16,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-24.04]
+        include:
+          - os: windows-latest
+            bundle: nsis
+            installer: "*.exe"
+          - os: macos-latest
+            bundle: dmg
+            installer: "*.dmg"
+          - os: ubuntu-24.04
+            bundle: deb
+            installer: "*.deb"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -45,5 +57,11 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets
       - name: Test Rust
         run: cargo test --locked --workspace
-      - name: Build desktop and brain binaries with embedded frontend
-        run: cargo build --locked --release -p openskydive-desktop --bins --features tauri/custom-protocol
+      - name: Build Tauri installer
+        working-directory: desktop
+        run: npm run tauri -- build --ci --bundles ${{ matrix.bundle }} --no-sign -- --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openskydive-${{ matrix.bundle }}
+          path: target/release/bundle/${{ matrix.bundle }}/${{ matrix.installer }}
+          if-no-files-found: error
