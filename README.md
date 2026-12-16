@@ -1,5 +1,7 @@
 # openSkydive
 
+[Privacy](PRIVACY.md) · [Security](SECURITY.md) · [MIT License](LICENSE)
+
 A floating desktop assistant for a window you choose. It can guide you,
 preview an action, or carry it out with local safety checks. The panel can
 collapse to Mini, and the companion cursor shows the destination before an
