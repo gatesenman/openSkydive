@@ -1,7 +1,7 @@
 use crate::{Receipt, editor};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
-use reqwest::{Client, Url, header};
+use reqwest::{Client, RequestBuilder, Response, StatusCode, Url, header};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use skydive_protocol::{Action, Decision, Observation, Request, Target};
@@ -394,10 +394,7 @@ impl Planner for HttpPlanner {
             };
             builder = builder.header(name, key.clone());
         }
-        let mut response = builder
-            .send()
-            .await
-            .map_err(|_| anyhow::anyhow!("Could not reach provider"))?;
+        let mut response = send_planning_request(builder).await?;
         ensure!(
             response.status().is_success(),
             "Provider returned HTTP {}",
@@ -417,6 +414,41 @@ impl Planner for HttpPlanner {
             stream.finish_candidate()
         }
     }
+}
+
+async fn send_planning_request(builder: RequestBuilder) -> Result<Response> {
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        let mut backoff = Duration::from_millis(250);
+        for _ in 0..2 {
+            let attempt = builder
+                .try_clone()
+                .context("Cannot retry provider request")?;
+            let delay = match attempt.send().await {
+                Ok(response) if response.status() == StatusCode::TOO_MANY_REQUESTS => {
+                    match response
+                        .headers()
+                        .get(header::RETRY_AFTER)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| value.parse::<u64>().ok())
+                    {
+                        Some(seconds @ 0..=5) => Duration::from_secs(seconds).max(backoff),
+                        _ => return Ok(response),
+                    }
+                }
+                Ok(response) => return Ok(response),
+                Err(error) if error.is_connect() => backoff,
+                Err(_) => bail!("Could not reach provider"),
+            };
+            tokio::time::sleep(delay).await;
+            backoff *= 2;
+        }
+        builder
+            .send()
+            .await
+            .map_err(|_| anyhow::anyhow!("Could not reach provider"))
+    })
+    .await;
+    result.context("Provider connection timed out")?
 }
 
 struct StreamDecoder {
@@ -785,7 +817,48 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = listener.local_addr().unwrap();
             let server = std::thread::spawn(move || {
-                let (mut socket, _) = listener.accept().unwrap();
+                let mut socket = if matches!(vendor, Vendor::OpenAi) {
+                    let (mut limited, _) = listener.accept().unwrap();
+                    limited
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    let mut reader = BufReader::new(&mut limited);
+                    let mut length = 0;
+                    loop {
+                        let mut line = String::new();
+                        assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                        if line == "\r\n" {
+                            break;
+                        }
+                        if let Some(value) =
+                            line.to_ascii_lowercase().strip_prefix("content-length:")
+                        {
+                            length = value.trim().parse().unwrap();
+                        }
+                    }
+                    reader.read_exact(&mut vec![0; length]).unwrap();
+                    limited.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                    drop(limited);
+                    listener.set_nonblocking(true).unwrap();
+                    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                    let socket = loop {
+                        match listener.accept() {
+                            Ok((socket, _)) => break socket,
+                            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                                assert!(
+                                    std::time::Instant::now() < deadline,
+                                    "Expected a retry after HTTP 429"
+                                );
+                                std::thread::sleep(Duration::from_millis(10));
+                            }
+                            Err(error) => panic!("{error}"),
+                        }
+                    };
+                    socket.set_nonblocking(false).unwrap();
+                    socket
+                } else {
+                    listener.accept().unwrap().0
+                };
                 socket
                     .set_read_timeout(Some(Duration::from_secs(5)))
                     .unwrap();

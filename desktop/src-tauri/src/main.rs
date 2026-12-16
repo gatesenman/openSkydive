@@ -74,7 +74,7 @@ impl Task {
         tokio::select! {
             biased;
             _ = cancelled => None,
-            result = future => Some(result),
+            result = future => (!self.stopped.load(Ordering::SeqCst)).then_some(result),
         }
     }
 }
@@ -1070,6 +1070,24 @@ mod tests {
             task.until_cancelled(async { panic!("Cancelled task must not plan") })
                 .await,
             None::<()>
+        );
+    }
+
+    #[tokio::test]
+    async fn cancellation_wins_when_an_in_flight_operation_also_finishes() {
+        let task = Task::default();
+        assert_eq!(
+            task.until_cancelled(async {
+                task.cancel();
+                "ready"
+            })
+            .await,
+            None
+        );
+        let next_task = Task::default();
+        assert_eq!(
+            next_task.until_cancelled(async { "ready" }).await,
+            Some("ready")
         );
     }
 
