@@ -63,9 +63,22 @@ On a provider speech interruption or Gemini tool cancellation, the desktop
 marks the task stopped before delivering the interruption notification. The
 same stop flag is checked by the native executor; playback is silenced and
 unsent actions are revoked. An action already delivered to the OS is not
-reversible. The interrupted task and its connection end; an explicit new
-request starts a fresh task and provider session. Push-to-talk remains a
-separate OpenAI-compatible STT path.
+reversible. Interruption takes priority over queued provider PCM. The
+interrupted task and its connection end; an explicit new request starts a
+fresh task and provider session. This does not force the Live providers to
+act before their server-side VAD ends the speech turn.
+
+Push-to-talk remains a separate OpenAI-compatible STT path. Two matching
+partial transcripts can be checked by the configured model for an addressed,
+complete request. An affirmative decision can submit the request while the
+microphone is still listening, through the same native gate. The final
+transcript is not submitted again; if it differs, it is left in the composer
+for review.
+
+On Windows, physical keyboard presses or pointer input outside the assistant
+panel stop the active Drive or Dry-run task. Windows-marked injected events
+are ignored; Background and Guide are unaffected. Restarting the task
+requires a new request.
 
 The platform trait isolates window listing, observation, revalidation and the
 small input surface. Windows UI Automation is the first real accessibility

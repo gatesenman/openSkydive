@@ -365,6 +365,46 @@ struct Endpoint {
     quiet_chunks: usize,
 }
 
+#[derive(Default)]
+struct PartialRequest {
+    previous: String,
+    submitted: bool,
+}
+
+impl PartialRequest {
+    async fn update(
+        &mut self,
+        app: &AppHandle,
+        id: u64,
+        client: &BrainClient,
+        signal: &watch::Receiver<Signal>,
+    ) {
+        if self.submitted {
+            return;
+        }
+        let Ok(text) = client.transcript(false).await else {
+            return;
+        };
+        if *signal.borrow() != Signal::Listen || text.is_empty() {
+            return;
+        }
+        emit(app, id, "partial", text.clone());
+        let stable = self.previous == text;
+        self.previous = text.clone();
+        if stable
+            && text.split_whitespace().count() >= 3
+            && client
+                .voice_request_decision(text.clone())
+                .await
+                .is_ok_and(|decision| decision.for_me && decision.request_complete)
+            && *signal.borrow() == Signal::Listen
+        {
+            self.submitted = true;
+            emit(app, id, "intent", text);
+        }
+    }
+}
+
 impl Endpoint {
     fn push(&mut self, bytes: &[u8]) -> bool {
         let energy = bytes
@@ -423,6 +463,7 @@ async fn capture_and_transcribe(
     ready.await??;
     emit(app, id, "listening", String::new());
     let mut endpoint = Endpoint::default();
+    let mut partial = PartialRequest::default();
     let mut sent = 0;
     let limit = tokio::time::sleep(Duration::from_secs(30));
     tokio::pin!(limit);
@@ -444,12 +485,7 @@ async fn capture_and_transcribe(
             break;
         }
         if endpoint.spoken && sent % 65 == 0 {
-            let partial = client.transcript(false).await;
-            if let Ok(text) = partial {
-                if !text.is_empty() && *signal.borrow() == Signal::Listen {
-                    emit(app, id, "partial", text);
-                }
-            }
+            partial.update(app, id, &client, signal).await;
         }
     }
     drop(drop_stream);
@@ -499,6 +535,7 @@ async fn transcribe_fixture(
     let mut pace = tokio::time::interval(Duration::from_millis(20));
     pace.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut endpoint = Endpoint::default();
+    let mut partial = PartialRequest::default();
     for (index, frame) in pcm.chunks(CHUNK_BYTES).enumerate() {
         tokio::select! {
             biased;
@@ -510,11 +547,7 @@ async fn transcribe_fixture(
             break;
         }
         if endpoint.spoken && (index + 1) % 65 == 0 {
-            if let Ok(text) = client.transcript(false).await {
-                if !text.is_empty() && *signal.borrow() == Signal::Listen {
-                    emit(app, id, "partial", text);
-                }
-            }
+            partial.update(app, id, client, signal).await;
         }
     }
     if !endpoint.spoken {

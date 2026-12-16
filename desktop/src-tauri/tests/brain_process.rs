@@ -116,6 +116,13 @@ async fn both_live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
                 .await;
                 let idle = read(&mut socket).await;
                 assert!(idle.to_string().contains("CQo="));
+                for _ in 0..24 {
+                    send(&mut socket, if openai {
+                        json!({"type":"response.output_audio.delta","delta":"BQYHCA=="})
+                    } else {
+                        json!({"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"BQYHCA=="}}]}}})
+                    }).await;
+                }
                 send(&mut socket, if openai {
                     json!({"type":"input_audio_buffer.speech_started"})
                 } else {
@@ -164,7 +171,13 @@ async fn both_live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
                 Step::Finished(Status::Done, _)
             ));
             client.audio(&[9, 10]).await.unwrap();
-            assert!(matches!(events.recv().await.unwrap(), LiveEvent::Interrupted));
+            loop {
+                match events.recv().await {
+                    Ok(LiveEvent::Interrupted) => break,
+                    Ok(LiveEvent::Audio(_)) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    other => panic!("Expected interruption, got {} error", other.err().unwrap()),
+                }
+            }
             assert!(stopped.load(Ordering::SeqCst));
             server.await.unwrap();
         })
@@ -192,6 +205,16 @@ async fn audio_socket_returns_partial_final_and_spoken_media_from_mock_http() {
                 960_usize,
             ),
             (
+                "chat/completions",
+                br#"{"choices":[{"message":{"content":"{\"for_me\":true,\"request_complete\":false}"}}]}"#.as_slice(),
+                0,
+            ),
+            (
+                "chat/completions",
+                br#"{"choices":[{"message":{"content":"{\"for_me\":true,\"request_complete\":true}"}}]}"#.as_slice(),
+                0,
+            ),
+            (
                 "transcriptions",
                 b"{\"text\":\"type testing audio\"}".as_slice(),
                 1920,
@@ -207,7 +230,11 @@ async fn audio_socket_returns_partial_final_and_spoken_media_from_mock_http() {
             reader.read_line(&mut request).unwrap();
             assert_eq!(
                 request.trim_end(),
-                format!("POST /v1/audio/{path} HTTP/1.1")
+                if path == "chat/completions" {
+                    "POST /v1/chat/completions HTTP/1.1".into()
+                } else {
+                    format!("POST /v1/audio/{path} HTTP/1.1")
+                }
             );
             let mut length = None;
             loop {
@@ -241,6 +268,11 @@ async fn audio_socket_returns_partial_final_and_spoken_media_from_mock_http() {
                     &body[wav + 44..wav + 44 + audio_bytes],
                     &vec![1; audio_bytes]
                 );
+            } else if path == "chat/completions" {
+                let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(json["model"], "fixture");
+                assert_eq!(json["response_format"]["type"], "json_object");
+                assert!(json["messages"][1]["content"].as_str().unwrap().starts_with("type testing"));
             } else {
                 let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
                 assert_eq!(json["input"], "Task done");
@@ -270,6 +302,16 @@ async fn audio_socket_returns_partial_final_and_spoken_media_from_mock_http() {
     client.start_voice().await.unwrap();
     client.audio(&[1; 960]).await.unwrap();
     assert_eq!(client.transcript(false).await.unwrap(), "type testing");
+    let unfinished = client
+        .voice_request_decision("type testing and".into())
+        .await
+        .unwrap();
+    assert!(unfinished.for_me && !unfinished.request_complete);
+    let complete = client
+        .voice_request_decision("type testing audio".into())
+        .await
+        .unwrap();
+    assert!(complete.for_me && complete.request_complete);
     client.audio(&[1; 960]).await.unwrap();
     assert_eq!(client.transcript(true).await.unwrap(), "type testing audio");
     assert_eq!(

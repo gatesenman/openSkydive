@@ -1,4 +1,7 @@
-param([Parameter(Mandatory=$true)][ValidateSet('Summon','Talk','Stop','Escape')][string]$Shortcut)
+param(
+    [ValidateSet('Summon','Talk','Stop','Escape')][string]$Shortcut,
+    [int]$TalkMilliseconds = 3000
+)
 $ErrorActionPreference = 'Stop'
 Add-Type @'
 using System;
@@ -37,6 +40,7 @@ public static class ShortcutInput {
     }
 }
 '@
+if (-not $Shortcut) { return }
 $keys = switch ($Shortcut) {
     Summon { 0x11; 0x10; 0x20 }
     Talk { 0x11; 0x20 }
@@ -47,7 +51,7 @@ function Press-Keys {
     $held = @()
     try {
         foreach ($key in $keys) { [ShortcutInput]::Key($key, $false); $held += $key }
-        if ($Shortcut -eq 'Talk') { Start-Sleep -Milliseconds 3000 }
+        if ($Shortcut -eq 'Talk') { Start-Sleep -Milliseconds $TalkMilliseconds }
         else { Start-Sleep -Milliseconds 120 }
     } finally {
         for ($i = $held.Count - 1; $i -ge 0; $i--) { [ShortcutInput]::Key($held[$i], $true) }

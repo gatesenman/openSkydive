@@ -3,11 +3,11 @@ import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
 import type { Settings } from "./workspace-state";
 
-type VoiceState = "starting" | "listening" | "partial" | "transcribing" | "final" | "error";
+type VoiceState = "starting" | "listening" | "partial" | "intent" | "transcribing" | "final" | "error";
 type VoiceUpdate = { id: number; state: VoiceState; text: string };
 
 export function useVoice(settings: Settings, enabled: boolean, draft: (text: string) => void, submit: (text: string) => void, notice: (text: string) => void) {
-  const current = useRef<{ id: number; released: boolean }>(undefined);
+  const current = useRef<{ id: number; released: boolean; submitted?: string }>(undefined);
   const serial = useRef(0);
   const [state, setState] = useState<VoiceState>();
   const handlers = useRef({ start, finish, update });
@@ -33,16 +33,30 @@ export function useVoice(settings: Settings, enabled: boolean, draft: (text: str
   }
 
   function update(message: VoiceUpdate) {
-    if (current.current?.id !== message.id) return;
+    const capture = current.current;
+    if (capture?.id !== message.id) return;
     if (message.state === "error" || message.state === "final") {
       current.current = undefined;
       setState(undefined);
       if (message.state === "error") notice(message.text);
+      else if (capture.submitted) {
+        if (message.text && message.text !== capture.submitted) {
+          draft(message.text);
+          notice("An early request was already submitted. Review the final transcript before sending it.");
+        }
+      }
       else if (message.text) submit(message.text);
       else notice("No speech detected.");
       return;
     }
-    if (current.current.released && message.state !== "transcribing") return;
+    if (capture.released && message.state !== "transcribing") return;
+    if (message.state === "intent") {
+      if (!capture.submitted) {
+        capture.submitted = message.text;
+        submit(message.text);
+      }
+      return;
+    }
     setState(message.state);
     if (message.state === "partial") draft(message.text);
   }

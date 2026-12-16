@@ -30,7 +30,7 @@ exposed in the macOS app or that the Rust reference clients have GUI parity.
 | Confirmation countdown pill | Missing | `Client/UI/BuddyViews.swift` → chat approval expires in native gate, but no onscreen countdown or floating Cancel/Now pill. |
 | Password redaction and input guard | Aligned | `ff/redact.py`, `Client/Elements.swift` → `crates/platform/src/windows.rs`: excludes protected fields from text observation and checks live target before executing. Does not scrub text embedded in shared screen pixels. |
 | Emergency double Esc and stop | Aligned | `ff/safety/killswitch.py`, `Client/InputTap.swift` → `native/main.rs`, `scripts/windows-shortcuts-e2e.ps1`: verified with actual OS keyboard events; different timing window, plus Ctrl+Shift+Backspace. |
-| Human mouse / keyboard takeover | Missing | `ff/act/interrupt{,_win}.py`, `Client/InputTap.swift`, `Client/ClientSession.swift` → shortcut poll only; no general takeover or injected-event classification. Reference default pauses Dry-run/Drive, not Background/Guide. |
+| Human mouse / keyboard takeover | Partial | `ff/act/interrupt{,_win}.py`, `Client/InputTap.swift`, `Client/ClientSession.swift` → `native/{input_takeover,main}.rs`: Windows cancels active Dry-run/Drive work on physical input outside the panel, ignoring OS-marked injected events. Not a resumable pause or verified on physical devices. |
 | Hold-to-talk shortcut and release | Aligned | `Client/InputTap.swift`, `Client/Audio.swift` → `native/main.rs`, `desktop/src/voice.ts`: Ctrl+Space, tested through WAV → STT → Notepad. |
 | Companion flight, target border, intent bubble | Partial | `Client/UI/{Overlay,Flight,BuddyViews}.swift` → `desktop/src/main.tsx`, `desktop/src/style.css`, `native/main.rs`: click-through flight and arrival-gated action exist; latest visual check did not conclusively capture movement. |
 | Companion state machine, pointer follow, audio rings, trail, pause/error/done animation | Partial | `Client/UI/{BuddyModel,BuddyViews}.swift` → status dot, task cards and Mini status; not the complete reference states/animations. |
@@ -84,7 +84,7 @@ exposed in the macOS app or that the Rust reference clients have GUI parity.
 | Own-window exclusion and configurable excluded apps | Partial | `Client/OwnWindows.swift`, capture `--exclude-app` → `crates/platform/src/windows.rs`: assistant is not a selectable target; no per-app exclusions or display masking. |
 | Mic PCM / WAV test injection | Aligned | `Client/Audio.swift`, `ff/audio/sources.py` → `native/voice.rs`: cpal 24 kHz PCM, debug WAV for PTT, both use normal transcription transport. |
 | PTT partial captions, STT and endpointing | Aligned | `ff/audio/{stt,vad,voice}.py` → `native/{voice,brain_link}.rs`, `desktop/src/voice.ts`: OpenAI-compatible STT, periodic partial and final transcript, energy endpointing. |
-| Act on a complete partial voice request | Missing | `ff/audio/voice.py` batches addressed-to-agent and `intent_complete`; openSkydive PTT partials only fill the composer, and Live adapters do not request an early response from partial speech. |
+| Act on a complete partial voice request | Partial | `ff/audio/voice.py` batches addressed-to-agent and `intent_complete` → `native/{voice,speech,brain_link}.rs`, `desktop/src/voice.ts`: OpenAI-compatible PTT can submit once per capture when two partials agree and the model marks it addressed and complete. Live adapters still do not request an early response from partial speech. |
 | Spoken replies and interruptible local/remote TTS | Partial | `Client/Speech.swift`, `ff/commands.py` → `native/speech.rs`, `desktop/src/workspace.tsx`: optional Windows SAPI/provider TTS on completion, not streaming narration of every reply. |
 | Live duplex PCM and server VAD | Aligned | `ff/live/{openai,gemini}.py`, `Client/Audio.swift` → `native/{live,voice,brain_link}.rs`: opt-in mic, 20 ms PCM, direct playback and provider VAD, verified at mock transport level only. |
 | Live transcript and speaking indicators | Partial | `ff/live/agent.py`, `Client/ClientSession.swift` → mic on/mute and local task status; no Live partial input/output transcript or separate speaking/activity state. |
@@ -109,11 +109,11 @@ exposed in the macOS app or that the Rust reference clients have GUI parity.
    test `both_live_mocks_receive_changed_frames_and_tools_use_the_drive_gate`
    verifies individual inbound/outbound media and tool/interrupt paths. It
    is not a hardware or real-provider concurrency demonstration.
-4. The strongest disconfirming evidence is the PTT release/final callback in
-   `desktop/src/voice.ts` and the Live setup in `native/live.rs`: PTT only
-   invokes the task on final transcript; listen-first OpenAI sends no early
+4. The OpenAI-compatible PTT capture can emit an intent while listening,
+   using a typed completeness decision. It starts an ordinary gated task;
+   it is not a Live provider turn. Listen-first OpenAI still sends no early
    `response.create`, and listen-first Gemini sets `turnComplete: false`.
-   No automatic pre-end action claim is warranted for either provider.
+   Do not infer real-provider pre-endpoint action from the mock media tests.
 
 ## CLI, verification, and distribution
 

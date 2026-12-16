@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod input_takeover;
 mod perception;
 mod voice;
 
@@ -27,6 +29,7 @@ struct Session(Mutex<Option<Arc<Task>>>, Mutex<()>);
 #[derive(Default)]
 struct Task {
     stopped: Arc<AtomicBool>,
+    takeover: AtomicBool,
     cancelled: tokio::sync::Notify,
     pending: Mutex<Option<PendingStep>>,
     companion: Mutex<Option<(String, oneshot::Sender<()>)>>,
@@ -249,6 +252,13 @@ async fn propose(
 ) -> Result<PresentedUpdate, String> {
     require_main(&window)?;
     let task = Arc::new(Task::default());
+    task.takeover.store(
+        matches!(
+            request.mode,
+            skydive_protocol::Mode::Drive | skydive_protocol::Mode::DryRun
+        ),
+        Ordering::Release,
+    );
     let live = settings.provider.is_live();
     let muted = live.then(|| {
         let (tx, rx) = watch::channel(!live_mic.unwrap_or(false));
@@ -344,6 +354,7 @@ fn start_live_audio(
             let _ = report.emit_to("main", "live-audio-error", message);
         });
         tokio::pin!(audio);
+        let mut audio_active = true;
         loop {
             tokio::select! {
                 biased;
@@ -362,9 +373,9 @@ fn start_live_audio(
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 },
-                result = &mut audio => {
+                result = &mut audio, if audio_active => {
                     if let Err(err) = result { let _ = app.emit_to("main", "live-audio-error", err.to_string()); }
-                    break;
+                    audio_active = false;
                 }
             }
         }
@@ -426,6 +437,7 @@ async fn advance(
     let pending = match next {
         Step::Proposal(pending) => pending,
         Step::Finished(status, note) => {
+            task.takeover.store(false, Ordering::Release);
             return Ok(PresentedUpdate::new(Update {
                 proposal: None,
                 status,
@@ -627,6 +639,7 @@ fn reject(window: WebviewWindow, app: AppHandle, id: String) -> Result<(), Strin
         pending, mut flow, ..
     } = take_pending(&task, &id)?;
     flow.run.deny(pending).map_err(error)?;
+    task.takeover.store(false, Ordering::Release);
     dismiss(&app);
     Ok(())
 }
@@ -755,6 +768,9 @@ async fn execute_step(
         (None, None) => finished(),
     };
     presented.receipt = Some(ActionReceipt { status, thumbnail });
+    if presented.update.proposal.is_none() {
+        task.takeover.store(false, Ordering::Release);
+    }
     Ok(presented)
 }
 
@@ -900,7 +916,12 @@ fn main() {
                 })
                 .build(app)?;
             #[cfg(windows)]
-            watch_shortcuts(app.handle().clone());
+            {
+                watch_shortcuts(app.handle().clone());
+                if let Some(panel) = app.get_webview_window("main") {
+                    input_takeover::watch(app.handle().clone(), panel.hwnd()?.0 as isize);
+                }
+            }
             Ok(())
         })
         .run(tauri::generate_context!())

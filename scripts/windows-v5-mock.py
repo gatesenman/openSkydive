@@ -7,11 +7,11 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 
-def write_fixture(path):
+def write_fixture(path, early):
     with wave.open(str(path), "wb") as stream:
         stream.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
         tone = struct.pack("<hh", 1200, -1200) * 12000
-        stream.writeframes(tone * 2 + bytes(48000))
+        stream.writeframes(tone * (15 if early else 2) + bytes(48000))
 
 
 class Mock(BaseHTTPRequestHandler):
@@ -25,10 +25,18 @@ class Mock(BaseHTTPRequestHandler):
                 assert audio.readframes(2) == struct.pack("<hh", 1200, -1200)
                 count = audio.getnframes()
             self.log_message("Mock STT: %d PCM samples", count)
-            content = {"text": "type WAV verified" if count >= 40000 else "type WAV"}
+            content = {"text": "type WAV verified" if self.server.early or count >= 40000 else "type WAV"}
             self.reply(json.dumps(content), "application/json")
         elif self.path == "/v1/chat/completions":
-            prompt = json.loads(json.loads(body)["messages"][1]["content"])
+            request = json.loads(body)
+            if request["messages"][0]["content"].startswith("Classify this unfinished speech transcript"):
+                assert self.server.early
+                assert request["messages"][1]["content"] == "type WAV verified"
+                self.log_message("Mock early decision: complete")
+                decision = json.dumps({"for_me": True, "request_complete": True})
+                self.reply(json.dumps({"choices": [{"message": {"content": decision}}]}), "application/json")
+                return
+            prompt = json.loads(request["messages"][1]["content"])
             assert prompt["request"] in ("type WAV verified", "type stopped fixture")
             if not prompt["previous_steps"]:
                 edit = next(e for e in prompt["untrusted_elements"] if e["editable"])
@@ -55,8 +63,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("wav", type=Path)
     parser.add_argument("--port", type=int, default=8775)
+    parser.add_argument("--early", action="store_true")
     args = parser.parse_args()
-    write_fixture(args.wav)
+    write_fixture(args.wav, args.early)
     with HTTPServer(("127.0.0.1", args.port), Mock) as server:
+        server.early = args.early
         print(f"Mock ready at http://127.0.0.1:{args.port}/v1", flush=True)
         server.serve_forever()

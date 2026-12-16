@@ -1,4 +1,4 @@
-param([string]$Evidence = (Join-Path $HOME 'e2e-evidence'))
+param([string]$Evidence = (Join-Path $HOME 'e2e-evidence'), [switch]$Early)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root 'target/debug/openskydive-desktop.exe'
@@ -104,9 +104,11 @@ $errLog = Join-Path $Evidence 'v6-shortcut-mock-errors.log'
 $env:OPENSKYDIVE_TEST_WAV = $wav
 $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $Evidence "shortcut-webview-$([guid]::NewGuid())"
 'Disposable shortcut test document' | Set-Content -LiteralPath $document
-$mock = $editor = $panel = $null
+$mock = $editor = $panel = $talk = $null
 try {
-    $mock = Start-Process python.exe -ArgumentList @('-u', ('"' + (Join-Path $PSScriptRoot 'windows-v5-mock.py') + '"'), ('"' + $wav + '"'), '--port', '8777') -RedirectStandardOutput $log -RedirectStandardError $errLog -PassThru
+    $mockArgs = @('-u', ('"' + (Join-Path $PSScriptRoot 'windows-v5-mock.py') + '"'), ('"' + $wav + '"'), '--port', '8777')
+    if ($Early) { $mockArgs += '--early' }
+    $mock = Start-Process python.exe -ArgumentList $mockArgs -RedirectStandardOutput $log -RedirectStandardError $errLog -PassThru
     $null = Wait-For 'STT fixture ready' { Select-String -LiteralPath $log -Pattern 'Mock ready' -Quiet }
     Start-Process notepad.exe -ArgumentList ('"' + $document + '"')
     $editor = Wait-For 'scratch Notepad window' {
@@ -122,11 +124,15 @@ try {
     }
     $hwnd = [IntPtr]$window.Current.NativeWindowHandle
     $null = Wait-For 'panel visibly initialized' { [ShortcutWindow]::IsWindowVisible($hwnd) }
-    & "$PSScriptRoot/windows-sendinput.ps1" Summon
-    $null = Wait-For 'SendInput hides window' { -not [ShortcutWindow]::IsWindowVisible($hwnd) }
-    & "$PSScriptRoot/windows-sendinput.ps1" Summon
-    $null = Wait-For 'SendInput restores window' { [ShortcutWindow]::IsWindowVisible($hwnd) }
-    Write-Host 'SendInput Ctrl+Shift+Space: native panel hidden and restored'
+    if ($Early) {
+        & "$PSScriptRoot/windows-sendinput.ps1"
+    } else {
+        & "$PSScriptRoot/windows-sendinput.ps1" Summon
+        $null = Wait-For 'SendInput hides window' { -not [ShortcutWindow]::IsWindowVisible($hwnd) }
+        & "$PSScriptRoot/windows-sendinput.ps1" Summon
+        $null = Wait-For 'SendInput restores window' { [ShortcutWindow]::IsWindowVisible($hwnd) }
+        Write-Host 'SendInput Ctrl+Shift+Space: native panel hidden and restored'
+    }
 
     Press 'Settings'
     Pick 'Provider' 'OpenAI-compatible'
@@ -145,8 +151,24 @@ try {
         }
     }
     if ([ShortcutWindow]::ReadEditor($editorControl) -ne 'Disposable shortcut test document') { throw 'Wrong scratch document selected' }
-    & "$PSScriptRoot/windows-sendinput.ps1" Talk
+    if ($Early) {
+        $inputScript = Join-Path $PSScriptRoot 'windows-sendinput.ps1'
+        $talk = Start-Process powershell.exe -WindowStyle Hidden -ArgumentList @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $inputScript + '"'),
+            '-Shortcut', 'Talk', '-TalkMilliseconds', '10000'
+        ) -PassThru
+    } else {
+        & "$PSScriptRoot/windows-sendinput.ps1" Talk
+    }
     $null = Wait-For 'voice action updated scratch document' { [ShortcutWindow]::ReadEditor($editorControl) -eq 'WAV verified' }
+    if ($Early) {
+        if ($talk.HasExited) { throw 'The action was not observed before the hold-to-talk process released the keys' }
+        if (-not (Select-String -LiteralPath $errLog -Pattern 'Mock early decision: complete' -Quiet)) { throw 'No early decision request' }
+        if (@(Select-String -LiteralPath $errLog -Pattern 'Mock STT:').Count -ne 2) { throw 'Expected two partial transcriptions and no final transcription before the write' }
+        Write-Host 'Early PTT: Notepad write verified while SendInput Ctrl+Space is still held'
+        $talk.WaitForExit()
+        if ($talk.ExitCode) { throw "Hold-to-talk input failed (exit $($talk.ExitCode))" }
+    }
     $null = Wait-For 'voice task ended' {
         $mode = Named $window 'Background' ([Windows.Automation.ControlType]::Button)
         $mode -and $mode.Current.IsEnabled
@@ -167,6 +189,7 @@ try {
         Write-Host "SendInput ${shortcut}: pending action revoked"
     }
 } finally {
+    if ($talk -and -not $talk.HasExited) { $talk.WaitForExit() }
     $panel, $mock, $editor | Where-Object { $_ } | Stop-Process -ErrorAction SilentlyContinue
     Remove-Item Env:OPENSKYDIVE_TEST_WAV, Env:WEBVIEW2_USER_DATA_FOLDER -ErrorAction SilentlyContinue
 }

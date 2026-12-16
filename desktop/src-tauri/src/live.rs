@@ -17,7 +17,7 @@ use std::{
 };
 use tokio::{
     net::TcpStream,
-    sync::{Mutex, mpsc},
+    sync::{Mutex, mpsc, watch},
     task::JoinHandle,
     time::timeout,
 };
@@ -39,11 +39,6 @@ pub(crate) struct Live {
     listen_first: AtomicBool,
 }
 
-pub(crate) enum Media {
-    Audio(Vec<u8>),
-    Interrupted,
-}
-
 impl Drop for Live {
     fn drop(&mut self) {
         if let Some(reader) = &self.reader {
@@ -55,7 +50,8 @@ impl Drop for Live {
 impl Live {
     pub(crate) async fn connect(
         settings: &Settings,
-        media: mpsc::Sender<Media>,
+        audio: mpsc::Sender<Vec<u8>>,
+        interrupted: watch::Sender<bool>,
         listen_first: bool,
     ) -> Result<Self> {
         let openai = matches!(settings.provider, Provider::OpenAiRealtime);
@@ -159,7 +155,9 @@ impl Live {
         .await
         .context("Live setup timed out")??;
         live.reader = Some(tokio::spawn(async move {
-            if let Err(err) = dispatch(&mut read, openai, &media, &calls, listen_first).await {
+            if let Err(err) =
+                dispatch(&mut read, openai, &audio, interrupted, &calls, listen_first).await
+            {
                 let _ = calls.try_send(Err(err));
             }
         }));
@@ -255,7 +253,8 @@ impl Planner for Live {
 async fn dispatch(
     read: &mut SplitStream<Socket>,
     openai: bool,
-    media: &mpsc::Sender<Media>,
+    audio: &mpsc::Sender<Vec<u8>>,
+    interrupted: watch::Sender<bool>,
     calls: &mpsc::Sender<Result<(String, String)>>,
     mut first_speech: bool,
 ) -> Result<()> {
@@ -273,11 +272,11 @@ async fn dispatch(
                 == Some(true)
             || event.get("toolCallCancellation").is_some()
         {
-            media.send(Media::Interrupted).await?;
-            continue;
+            interrupted.send_replace(true);
+            return Ok(());
         }
         if openai && event["type"] == "response.output_audio.delta" {
-            forward_audio(event["delta"].as_str(), media)?;
+            forward_audio(event["delta"].as_str(), audio)?;
         } else if !openai {
             if let Some(parts) = event
                 .pointer("/serverContent/modelTurn/parts")
@@ -289,7 +288,7 @@ async fn dispatch(
                         .as_str()
                         .is_some_and(|mime| mime == "audio/pcm;rate=24000" || mime == "audio/pcm")
                     {
-                        forward_audio(inline["data"].as_str(), media)?;
+                        forward_audio(inline["data"].as_str(), audio)?;
                     }
                 }
             }
@@ -303,14 +302,14 @@ async fn dispatch(
     }
 }
 
-fn forward_audio(data: Option<&str>, media: &mpsc::Sender<Media>) -> Result<()> {
+fn forward_audio(data: Option<&str>, audio: &mpsc::Sender<Vec<u8>>) -> Result<()> {
     let data = data.context("Missing Live audio")?;
     let pcm = STANDARD
         .decode(data)
         .map_err(|_| anyhow!("Invalid Live audio"))?;
     ensure!(pcm.len() % 2 == 0, "Unaligned Live PCM");
     for chunk in pcm.chunks(skydive_protocol::media::MAX_AUDIO_BYTES) {
-        let _ = media.try_send(Media::Audio(chunk.to_vec()));
+        let _ = audio.try_send(chunk.to_vec());
     }
     Ok(())
 }
