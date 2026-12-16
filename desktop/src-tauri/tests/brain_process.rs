@@ -52,6 +52,12 @@ async fn live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
         (Provider::QwenOmni, true),
     ] {
         let qwen = matches!(provider, Provider::QwenOmni);
+        let name = match provider {
+            Provider::OpenAiRealtime => "openai-realtime",
+            Provider::GeminiLive => "gemini-live",
+            Provider::QwenOmni => "qwen-omni",
+            _ => unreachable!(),
+        };
         timeout(Duration::from_secs(12), async {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let endpoint = format!("ws://{}/mock", listener.local_addr().unwrap());
@@ -177,6 +183,7 @@ async fn live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
                 }).await;
             });
 
+            let startup = Instant::now();
             let client = BrainClient::spawn_from(
                 env!("CARGO_BIN_EXE_openskydive-brain").as_ref(),
                 Settings {
@@ -189,6 +196,7 @@ async fn live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
             )
             .await
             .unwrap();
+            let startup_ms = startup.elapsed().as_secs_f64() * 1000.0;
             let (request, mut observation) = fixture();
             observation.elements[0].label = "Send message".into();
             let mut run = Run::new(request);
@@ -198,6 +206,7 @@ async fn live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
             let mut events = client.live_events().unwrap();
             client.offer_live_screen("/9j/2Q==".into()).await.unwrap();
             client.offer_live_screen("/9j/2Q==".into()).await.unwrap();
+            let planning_started = Instant::now();
             let (step, ()) = tokio::join!(run.next(&observation, &client, &stopped), async {
                 planning.await.unwrap();
                 client.offer_live_screen("/9gA/9k=".into()).await.unwrap();
@@ -210,6 +219,7 @@ async fn live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
             let Step::Proposal(pending) = step.unwrap() else {
                 panic!("expected proposal");
             };
+            let proposal_ms = planning_started.elapsed().as_secs_f64() * 1000.0;
             assert!(pending.proposal().needs_approval);
             assert_eq!(pending.proposal().action.intent(), "Activate Send message.");
             let id = pending.proposal().id.clone();
@@ -233,6 +243,12 @@ async fn live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
             }
             assert!(stopped.load(Ordering::SeqCst));
             server.await.unwrap();
+            println!("{}", json!({
+                "benchmark": "live-mock",
+                "provider": name,
+                "brain_spawn_handshake_ms": startup_ms,
+                "live_request_to_gated_proposal_and_audio_ms": proposal_ms,
+            }));
         })
         .await
         .unwrap();

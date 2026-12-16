@@ -126,7 +126,7 @@ exposed in the macOS app or that the Rust reference clients have GUI parity.
 | `run` and common CLI flags | Partial | `ff/cli.py` → Windows CLI `run --window ID --text TEXT --provider demo --dry-run --quiet` previews a task against fresh accessibility data without input or image sharing. Other providers, desktop execution, capture settings, and voice/Live flags are not implemented here. Do not add approval bypasses. |
 | Headless Swift and Rust clients | Partial | `app/Sources/freefall-client/`, `clients/{core,windows,linux}/` → Rust CLI can enumerate actual Windows targets and preview an offline plan without the GUI. No independent brain connection, Linux native client, audio, or gated execution in the CLI. |
 | Six-clock JSONL / `replay` | Partial | `ff/{clock,telemetry}.py`, `ff/cli.py`, `Client/ClientSession.swift` → native timing stderr and Windows p50/p95 script stage measurements; no six-clock per-run JSONL or replay. |
-| `bench capture` and `bench live` | Partial | `ff/bench_live.py`, `ff/cli.py` → `bench capture` reports local selected-window capture p50/p95, change count and encoded bytes as JSON; no image pixels are written to the report. No `bench live`, transport timing, or audio-to-action comparison. |
+| `bench capture` and `bench live` | Partial | `ff/bench_live.py`, `ff/cli.py` → `bench capture` reports local selected-window capture p50/p95, change count and encoded bytes; Windows `scripts/windows-bench-live.ps1` summarizes mock startup and request-to-gated-proposal-plus-audio timings. No `bench live` CLI subcommand, real audio-to-action timing, or six-clock trace. |
 | Python/Swift/Rust protocol and parser conformance | Partial | `protocol/README.md`, `tests/test_protocol_spec.py`, Swift tests and `clients/core/tests/` → Rust schema + TS generation, protocol round-trip and spawned child mocks; no cross-implementation Freefall wire test (not wire-compatible). |
 | Engine, policy, voice, latency and UI fixtures | Partial | `tests/`, `app/Tests/`, `app/Sources/FixtureApp/`, `clients/scripts/fake_brain.py` → Rust tests, HTTP/WS mocks, Calculator/Notepad UIA and SendInput/WAV E2E; real cloud/mobile/macOS voice and sustained multimedia stress not established. |
 | Native macOS 14+, Windows and Linux | Partial | `README.md`, `clients/README.md`: macOS flagship, experimental Windows/Linux clients vary by feature → Windows implementation, cross-platform Rust/Tauri structure without equivalent macOS AX/ScreenCaptureKit or Linux AT-SPI execution. |
@@ -134,25 +134,28 @@ exposed in the macOS app or that the Rust reference clients have GUI parity.
 
 ## Production priorities
 
-The following missing rows remain separate implementation work:
+The following gaps remain separate implementation work:
 
-- **Whole-display capture and app sharing:** the Windows capture backend
-  only accepts one window; add an opt-in display source and fail-closed,
-  physical-pixel exclusions before enabling provider frames. Freefall's
-  private app scope can include multiple windows, and its curated
-  presentation screenshots are separate from live capture.
+- **Whole-display capture, per-app sharing and curated screenshots:** the
+  existing Windows capture backend prints one bound HWND. An opt-in monitor
+  source needs a fail-closed compositor that protects excluded windows across
+  movement, overlap and physical/logical pixel boundaries. No broadening of
+  the current capture scope was shipped. Evidence captures exercise actual
+  workflows, not the reference's separate synthetic presentation renderer.
 - **Ink and inline inspection:** highlights currently describe one
   rectangle; add non-executing annotation shapes, clearing and an
   in-desktop inspection view based on locally read accessibility data.
 - **Decisions and provider adapters:** the standalone Decisions/Jev CLI
   does not replace the bundled planner decision. Gemini Computer Use still lacks
   the rest of the gesture set and a provider-side acknowledgement path.
-  Codex CLI needs a verified confined subprocess with external tools
-  disabled.
-- **Live tools, MCP, and pointer lane:** the Live tool contract exposes
-  one action at a time. Add auxiliary tool results separately from that
-  action path; MCP client/server contracts and a specialized pointer
-  grounding service still need explicit scope and local gate integration.
+  Codex was not available on the Windows test PATH; do not launch it until
+  a supported build can prove a read-only ephemeral thread with external
+  tools disabled, including preconfigured MCP servers.
+- **Live tools, MCP, and pointer lane:** the Live lookups use UIA observations
+  only; speech and planner delegation are separate contracts still to add.
+  MCP stdio inspection does not grant any action capability. Dexter needs an
+  explicitly scoped, masked frame source, an available inference server and
+  gesture-to-gate validation; existing overlay motion is not a replacement.
 
 1. Prove concurrency with scripted PCM, changed frames, provider audio,
    and a gated tool before the input stream ends, for both Live adapters.
