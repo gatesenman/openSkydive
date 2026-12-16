@@ -31,13 +31,15 @@ Calculator or a scratch Notepad window. Try `compute 12+30` or
 
 ```powershell
 cargo run -p openskydive -- windows
+cargo run -p openskydive -- inspect --window WINDOW_ID
 cargo run -p openskydive -- run --window WINDOW_ID --text "Inspect this window" --dry-run
 cargo run -p openskydive -- bench capture --window WINDOW_ID --samples 30
 ```
 
-Use the window ID from `windows`. `run` uses the offline planner and never
-sends OS input. The capture benchmark reports local timings and frame counts
-as JSON, not screenshots.
+Use the window ID from `windows`. `inspect` prints local accessibility
+metadata and bounds without images or edit values. `run` uses the offline
+planner and never sends OS input. The capture benchmark reports local timings
+and frame counts as JSON, not screenshots.
 
 ## Architecture and modes
 

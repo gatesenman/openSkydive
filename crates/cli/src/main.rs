@@ -64,6 +64,15 @@ async fn main() -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&Native.windows()?)?);
             Ok(())
         }
+        Some("inspect") if args.len() == 3 && args[1] == "--window" => {
+            let window = value(&mut args[2..].iter(), "--window")?;
+            let observation = Native.observe(window, false)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&inspection(&observation))?
+            );
+            Ok(())
+        }
         Some("run") => {
             let options = RunOptions::parse(&args[1..])?;
             let observation = Native.observe(&options.window, false)?;
@@ -87,9 +96,23 @@ async fn main() -> Result<()> {
             bench_capture(&Native, &args[2..])
         }
         _ => bail!(
-            "Usage: openskydive doctor | demo [request] | windows | run --window ID --text TEXT [--dry-run] [--quiet] | bench capture --window ID [--samples N]"
+            "Usage: openskydive doctor | demo [request] | windows | inspect --window ID | run --window ID --text TEXT [--dry-run] [--quiet] | bench capture --window ID [--samples N]"
         ),
     }
+}
+
+fn inspection(observation: &Observation) -> serde_json::Value {
+    serde_json::json!({
+        "window": observation.window,
+        "snapshot": observation.snapshot,
+        "width": observation.width,
+        "height": observation.height,
+        "elements": observation.elements.iter().map(|element| serde_json::json!({
+            "id": element.id, "parent": element.parent, "role": element.role,
+            "label": element.label, "enabled": element.enabled, "editable": element.editable,
+            "rect": element.rect,
+        })).collect::<Vec<_>>(),
+    })
 }
 
 struct RunOptions {
@@ -186,6 +209,37 @@ mod tests {
 
     fn args(flags: &[&str]) -> Vec<String> {
         flags.iter().map(|flag| (*flag).to_owned()).collect()
+    }
+
+    #[test]
+    fn inspection_keeps_geometry_and_omits_images_and_edit_values() {
+        let observation = Observation {
+            window: "window".into(),
+            snapshot: "sample".into(),
+            width: 20,
+            height: 15,
+            jpeg: Some("fixture image".into()),
+            elements: vec![Element {
+                id: "edit".into(),
+                parent: Some("root".into()),
+                role: "edit".into(),
+                label: "Input".into(),
+                enabled: true,
+                editable: true,
+                rect: Rect {
+                    x: 1,
+                    y: 2,
+                    width: 5,
+                    height: 6,
+                },
+                value: Some("fixture value".into()),
+            }],
+        };
+        let result = inspection(&observation);
+        assert_eq!(result["elements"][0]["parent"], "root");
+        assert_eq!(result["elements"][0]["rect"]["width"], 5);
+        assert!(result.get("jpeg").is_none());
+        assert!(result["elements"][0].get("value").is_none());
     }
 
     #[test]

@@ -9,7 +9,7 @@ behavior differs or the reference ships it on a surface we don't cover.
 **Missing** means no corresponding feature was found. Freefall experimental
 and roadmap items are identified as such.
 
-Current matrix: 19 aligned, 42 partial, 10 missing.
+Current matrix: 19 aligned, 43 partial, 9 missing.
 
 Reference paths under `src/freefall/` below are abbreviated as `ff/`;
 `Core`, `Client`, and `App` denote the corresponding Swift modules under
@@ -36,7 +36,7 @@ exposed in the macOS app or that the Rust reference clients have GUI parity.
 | Hold-to-talk shortcut and release | Aligned | `Client/InputTap.swift`, `Client/Audio.swift` → `native/main.rs`, `desktop/src/voice.ts`: Ctrl+Space, tested through WAV → STT → Notepad. |
 | Companion flight, target border, intent bubble | Partial | `Client/UI/{Overlay,Flight,BuddyViews}.swift` → `desktop/src/main.tsx`, `desktop/src/style.css`, `native/main.rs`: click-through flight and arrival-gated action exist; latest visual check did not conclusively capture movement. |
 | Companion state machine, pointer follow, audio rings, trail, pause/error/done animation | Partial | `Client/UI/{BuddyModel,BuddyViews}.swift` → status dot, task cards and Mini status; not the complete reference states/animations. |
-| Draw, circle, arrow, clear / inspect detail | Missing | `Core/Commands.swift`, `Client/UI/Overlay.swift`, `ff/commands.py` → basic rectangular highlight only; no separate ink or inspect commands. |
+| Draw, circle, arrow, clear / inspect detail | Partial | `Core/Commands.swift`, `Client/UI/Overlay.swift`, `ff/commands.py` → local `inspect --window` prints accessibility hierarchy metadata and bounds without images or edit values; no inline tool or overlay ink commands. |
 | Task book, activation, notes, history | Partial | `ff/tasks/`, `App/{HistoryView,AppState}.swift` → current run and temporary chat turns in `desktop/src/workspace.tsx`; no managed task book, notes, or history view. |
 | Onboarding wizard and permission remediation | Partial | `App/OnboardingView.swift`, `Client/PermissionAdvance.swift` → Settings has a recommended first-run flow, a local selected-window accessibility probe, default microphone diagnostics, and a Windows microphone privacy link. No multi-step wizard, actual microphone permission probe, or other platforms' remediation links. |
 | App share and curated screenshots | Missing | `App/{ShareView,Shots}.swift` → troubleshooting evidence scripts only. |
@@ -141,9 +141,9 @@ The following missing rows remain separate implementation work:
   physical-pixel exclusions before enabling provider frames. Freefall's
   private app scope can include multiple windows, and its curated
   presentation screenshots are separate from live capture.
-- **Ink and inspection:** highlights currently describe one rectangle;
-  add non-executing annotation shapes, clearing and an inspection view
-  that does not silently send additional context to a provider.
+- **Ink and inline inspection:** highlights currently describe one
+  rectangle; add non-executing annotation shapes, clearing and an
+  in-desktop inspection view based on locally read accessibility data.
 - **Decisions and provider adapters:** the bundled typed planner decision
   is not a standalone Decisions/Jev client. Gemini Computer Use needs
   coordinate-to-target grounding and a safety acknowledgement path.
