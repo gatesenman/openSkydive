@@ -539,6 +539,13 @@ async fn reusable_brain_authenticates_and_accepts_separate_sessions() {
         rejected.send(Message::Text(hello.to_string().into())).await.unwrap();
         assert!(!matches!(rejected.next().await, Some(Ok(Message::Text(_)))));
 
+        let (mut oversized, _) = connect_async(&url).await.unwrap();
+        let mut oversized_hello = json!({"type":"hello","version":1,"nonce":client_nonce}).to_string();
+        oversized_hello.push_str(&" ".repeat(8 * 1024 * 1024 + 1 - oversized_hello.len()));
+        if oversized.send(Message::Text(oversized_hello.into())).await.is_ok() {
+            assert!(!matches!(oversized.next().await, Some(Ok(Message::Text(_)))));
+        }
+
         let (request, observation) = fixture();
         for _ in 0..2 {
             let (mut wire, _) = connect_async(&url).await.unwrap();

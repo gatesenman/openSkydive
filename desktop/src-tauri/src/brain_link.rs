@@ -23,17 +23,18 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
     process::{Child, ChildStdin, Command},
     sync::{Mutex, broadcast, mpsc, oneshot, watch},
     time::timeout,
 };
 use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, accept_hdr_async, connect_async,
+    MaybeTlsStream, WebSocketStream, accept_hdr_async_with_config, connect_async_with_config,
     tungstenite::{
         Message,
         handshake::server::{Request as Upgrade, Response as Upgraded},
+        protocol::WebSocketConfig,
     },
 };
 use uuid::Uuid;
@@ -41,6 +42,15 @@ use uuid::Uuid;
 const VERSION: u32 = 1;
 const PATH: &str = "/v1/session";
 const STARTUP: Duration = Duration::from_secs(5);
+const MAX_BOOTSTRAP_BYTES: u64 = 16 * 1024;
+const MAX_CONTROL_BYTES: usize = 8 * 1024 * 1024;
+
+fn wire_limits() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_frame_size(Some(MAX_CONTROL_BYTES))
+        .max_message_size(Some(MAX_CONTROL_BYTES))
+        .max_write_buffer_size(MAX_CONTROL_BYTES + 256 * 1024)
+}
 
 #[derive(Serialize, Deserialize)]
 struct Bootstrap {
@@ -198,15 +208,26 @@ impl BrainClient {
             brain_nonce: Uuid::new_v4(),
             listen_first,
         };
-        stdin.write_all(&serde_json::to_vec(&bootstrap)?).await?;
+        let config = serde_json::to_vec(&bootstrap)?;
+        ensure!(
+            config.len() < MAX_BOOTSTRAP_BYTES as usize,
+            "Brain configuration is too large"
+        );
+        stdin.write_all(&config).await?;
         stdin.write_all(b"\n").await?;
         let mut ready = String::new();
-        stdout.read_line(&mut ready).await?;
+        (&mut stdout).take(8).read_line(&mut ready).await?;
+        ensure!(ready.ends_with('\n'), "Brain did not send a complete port");
         let port: u16 = ready
             .trim()
             .parse()
             .context("Brain failed to initialize its loopback session")?;
-        let (mut wire, _) = connect_async(format!("ws://127.0.0.1:{port}{PATH}")).await?;
+        let (mut wire, _) = connect_async_with_config(
+            format!("ws://127.0.0.1:{port}{PATH}"),
+            Some(wire_limits()),
+            true,
+        )
+        .await?;
         send(
             &mut wire,
             &ClientEvent::Hello {
@@ -553,7 +574,11 @@ impl ClientWire {
 pub fn serve(runtime: tokio::runtime::Runtime, reusable: bool) -> Result<()> {
     let mut stdin = std::io::stdin().lock();
     let mut config = String::new();
-    stdin.read_line(&mut config)?;
+    std::io::Read::take(&mut stdin, MAX_BOOTSTRAP_BYTES).read_line(&mut config)?;
+    ensure!(
+        config.ends_with('\n'),
+        "Brain configuration is incomplete or too large"
+    );
     let bootstrap: Bootstrap = serde_json::from_str(&config)?;
     if reusable {
         ensure!(
@@ -564,7 +589,7 @@ pub fn serve(runtime: tokio::runtime::Runtime, reusable: bool) -> Result<()> {
         );
     } else {
         std::thread::spawn(|| {
-            let _ = std::io::stdin().lock().read_line(&mut String::new());
+            let _ = std::io::Read::read(&mut std::io::stdin().lock(), &mut [0u8]);
             std::process::exit(0);
         });
     }
@@ -595,15 +620,19 @@ async fn accept_client(
     loop {
         let (stream, _) = listener.accept().await?;
         let session = timeout(Duration::from_secs(1), async {
-            let mut wire = accept_hdr_async(stream, |request: &Upgrade, response: Upgraded| {
-                if request.uri().path() != PATH || request.headers().contains_key("origin") {
-                    return Err(Upgraded::builder()
-                        .status(403)
-                        .body(None)
-                        .expect("valid response"));
-                }
-                Ok(response)
-            })
+            let mut wire = accept_hdr_async_with_config(
+                stream,
+                |request: &Upgrade, response: Upgraded| {
+                    if request.uri().path() != PATH || request.headers().contains_key("origin") {
+                        return Err(Upgraded::builder()
+                            .status(403)
+                            .body(None)
+                            .expect("valid response"));
+                    }
+                    Ok(response)
+                },
+                Some(wire_limits()),
+            )
             .await?;
             match receive(&mut wire).await? {
                 ClientEvent::Hello { version, nonce }
