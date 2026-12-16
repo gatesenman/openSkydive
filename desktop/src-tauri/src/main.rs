@@ -104,6 +104,7 @@ struct PresentedUpdate {
     thumbnail: Option<String>,
     receipt: Option<ActionReceipt>,
     warning: Option<String>,
+    approval_deadline_ms: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -120,6 +121,7 @@ impl PresentedUpdate {
             thumbnail: None,
             receipt: None,
             warning: None,
+            approval_deadline_ms: None,
         }
     }
 }
@@ -549,6 +551,14 @@ async fn advance(
         },
     )
     .map_err(error)?;
+    let approval_deadline_ms = proposal.needs_approval.then(|| {
+        let remaining = pending.remaining(Instant::now());
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .saturating_add(remaining)
+            .as_millis() as u64
+    });
     if executable {
         *task.pending.lock().unwrap() = Some(PendingStep {
             pending,
@@ -565,6 +575,7 @@ async fn advance(
     });
     presented.element_label = element_label;
     presented.thumbnail = thumbnail;
+    presented.approval_deadline_ms = approval_deadline_ms;
     Ok(presented)
 }
 

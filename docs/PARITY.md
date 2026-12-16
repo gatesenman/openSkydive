@@ -1,4 +1,4 @@
-# Freefall parity audit — round 1 baseline
+# Freefall parity audit
 
 Reference: [Freefall at `98e1c32`](https://github.com/walidboulanouar/freefall/tree/98e1c3279f3461b33b78219e845ab64a439cf6e6).
 This is a code and documentation comparison, not an API compatibility claim or
@@ -8,6 +8,8 @@ formats, or supported platforms are identical. **Partial** means an important
 behavior differs or the reference ships it on a surface we don't cover.
 **Missing** means no corresponding feature was found. Freefall experimental
 and roadmap items are identified as such.
+
+Current matrix: 18 aligned, 37 partial, 16 missing.
 
 Reference paths under `src/freefall/` below are abbreviated as `ff/`;
 `Core`, `Client`, and `App` denote the corresponding Swift modules under
@@ -27,7 +29,7 @@ exposed in the macOS app or that the Rust reference clients have GUI parity.
 | Drive | Partial | `Client/Executor.swift`, `App/SettingsView.swift` → `crates/platform/src/windows.rs`, `crates/brain/src/lib.rs`: verified target, UIA preferred then input fallback, conservative automatic actions; no separate Drive settings opt-in. |
 | Local enforcement, freshness, and receipts | Aligned | `ff/safety/gate.py`, `Core/Safety.swift`, `Core/ElementTable.swift` → `crates/brain/src/{lib,session}.rs`, `crates/platform/src/windows.rs`: model output cannot grant permission; validate observation, mode, target and expiry, then re-observe. |
 | Confirm sends/deletes/payments and other risky actions | Aligned | `ff/safety/gate.py`, `Client/ClientSession.swift` → `crates/brain/src/lib.rs`, `desktop/src/conversation.tsx`: inline confirm/reject, narrower auto-execute allowlist. Credentials remain blocked; no attempt to match less restrictive paths. |
-| Confirmation countdown pill | Missing | `Client/UI/BuddyViews.swift` → chat approval expires in native gate, but no onscreen countdown or floating Cancel/Now pill. |
+| Confirmation countdown pill | Partial | `Client/UI/BuddyViews.swift` → `desktop/src/conversation.tsx` shows an inline countdown backed by native expiry; Windows UI Automation verifies expiry disables Approve without applying the action. No floating Cancel/Now pill. |
 | Password redaction and input guard | Aligned | `ff/redact.py`, `Client/Elements.swift` → `crates/platform/src/windows.rs`: excludes protected fields from text observation and checks live target before executing. Does not scrub text embedded in shared screen pixels. |
 | Emergency double Esc and stop | Aligned | `ff/safety/killswitch.py`, `Client/InputTap.swift` → `native/main.rs`, `scripts/windows-shortcuts-e2e.ps1`: verified with actual OS keyboard events; different timing window, plus Ctrl+Shift+Backspace. |
 | Human mouse / keyboard takeover | Partial | `ff/act/interrupt{,_win}.py`, `Client/InputTap.swift`, `Client/ClientSession.swift` → `native/{input_takeover,main}.rs`: Windows cancels active Dry-run/Drive work on physical input outside the panel, ignoring OS-marked injected events. Not a resumable pause or verified on physical devices. |

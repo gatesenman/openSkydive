@@ -20,6 +20,10 @@ impl Pending {
         &self.proposal
     }
 
+    pub fn remaining(&self, now: Instant) -> Duration {
+        self.expires.saturating_duration_since(now)
+    }
+
     pub fn approve(self, id: &str, now: Instant) -> Result<Approved> {
         ensure!(
             self.proposal.needs_approval,
@@ -753,6 +757,11 @@ mod tests {
             .await
             .unwrap();
         let id = p.proposal().id.clone();
+        assert_eq!(
+            p.remaining(p.expires - Duration::from_secs(1)),
+            Duration::from_secs(1)
+        );
+        assert_eq!(p.remaining(p.expires), Duration::ZERO);
         assert!(p.approve(&id, Instant::now() + APPROVAL_LIFETIME).is_err());
     }
 

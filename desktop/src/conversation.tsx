@@ -2,6 +2,7 @@ import {
   ArrowUpRight, Check, ChevronRight, CircleAlert, Clock3, Command, Eye, MousePointer2,
   ScanLine, Sparkles, Square, X,
 } from "lucide-react";
+import { useEffect, useState } from "react";
 import { modes, statusMessage, type StepCard, type Turn } from "./workspace-state";
 const avatar = new URL("../icon.svg", import.meta.url).href;
 
@@ -48,6 +49,19 @@ function StepDetails({ step, busy, actionable, decide }: {
   const [label, Icon] = badges[status];
   const text = proposal.action.kind === "type_text" || proposal.action.kind === "set_value"
     ? proposal.action.text : null;
+  const deadline = status === "pending" && actionable ? step.approvalDeadline : undefined;
+  const [now, setNow] = useState(() => performance.now());
+  useEffect(() => {
+    if (deadline === undefined) return;
+    setNow(performance.now());
+    const timer = window.setInterval(() => {
+      const current = performance.now();
+      setNow(current);
+      if (current >= deadline) window.clearInterval(timer);
+    }, 200);
+    return () => window.clearInterval(timer);
+  }, [deadline]);
+  const seconds = deadline === undefined ? undefined : Math.max(0, Math.ceil((deadline - now) / 1000));
   return (
     <article className="step-card" data-status={status}>
       <div className="flex items-center justify-between gap-2">
@@ -68,10 +82,14 @@ function StepDetails({ step, busy, actionable, decide }: {
       </div>
       {status === "pending" && actionable
         ? <div className="step-footer">
-          <span>{proposal.mode === "background" ? "Background" : "Drive"} needs your confirmation.</span>
+          <span className="approval-countdown" role="timer">
+            <Clock3 size={12} aria-hidden />
+            {seconds === 0 ? "Approval expired" : seconds === undefined
+              ? "Approval required" : `Approval expires in ${seconds}s`}
+          </span>
           <div className="flex items-center gap-2">
             <button type="button" className="button secondary" disabled={busy} onClick={() => decide(proposal.id, false)}>Reject</button>
-            <button type="button" className="button primary" disabled={busy} onClick={() => decide(proposal.id, true)}><Check size={15} /> Approve</button>
+            <button type="button" className="button primary" disabled={busy || seconds === 0} onClick={() => decide(proposal.id, true)}><Check size={15} /> Approve</button>
           </div>
         </div>
         : status !== "pending" && status !== "running" && status !== "error" &&

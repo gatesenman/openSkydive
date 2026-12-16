@@ -23,8 +23,8 @@ public static class ShortcutWindow {
 }
 '@
 
-function Wait-For($Label, [scriptblock]$Check) {
-    $deadline = [DateTime]::UtcNow.AddSeconds(12)
+function Wait-For($Label, [scriptblock]$Check, [int]$Seconds = 12) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
     do {
         $result = & $Check
         if ($result) { return $result }
@@ -190,6 +190,12 @@ try {
         Fill 'Message' 'type stopped fixture'
         Press 'Send message'
         $null = Wait-For 'inline approval pending' { Named $window 'Approve' }
+        $null = Wait-For 'approval countdown visible' {
+            $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
+                Where-Object { $_.Current.Name -match '^Approval expires in [1-9][0-9]?s$' } |
+                Select-Object -First 1
+        }
+        Write-Host 'Approval countdown: visible while confirmation is pending'
         & "$PSScriptRoot/windows-sendinput.ps1" $shortcut
         $null = Wait-For 'approval revoked and task marked stopped' {
             -not (Named $window 'Approve') -and (Named $window 'Stopped. Any completed action is not undone.')
@@ -197,6 +203,14 @@ try {
         if ([ShortcutWindow]::ReadEditor($editorControl) -ne 'WAV verified') { throw 'Stopped action changed the scratch document' }
         Write-Host "SendInput ${shortcut}: pending action revoked"
     }
+    Fill 'Message' 'type stopped fixture'
+    Press 'Send message'
+    $null = Wait-For 'expired approval disables Approve' {
+        $approve = Named $window 'Approve' ([Windows.Automation.ControlType]::Button)
+        $approve -and -not $approve.Current.IsEnabled -and (Named $window 'Approval expired')
+    } 35
+    if ([ShortcutWindow]::ReadEditor($editorControl) -ne 'WAV verified') { throw 'Expired action changed the scratch document' }
+    Write-Host 'Approval countdown: expiry disables Approve without writing'
 } finally {
     if ($talk -and -not $talk.HasExited) { $talk.WaitForExit() }
     $panel, $mock, $editor | Where-Object { $_ } | Stop-Process -ErrorAction SilentlyContinue

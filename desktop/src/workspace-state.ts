@@ -32,6 +32,7 @@ export type PanelUpdate = Update & {
   thumbnail: string | null;
   receipt: { status: Status; thumbnail: string | null } | null;
   warning: string | null;
+  approval_deadline_ms: number | null;
 };
 export type StepCard = {
   proposal: Proposal;
@@ -39,6 +40,7 @@ export type StepCard = {
   number: number;
   status: Status | "pending" | "running" | "error";
   thumbnail?: string | null;
+  approvalDeadline?: number;
 };
 export type Turn = {
   id: string;
@@ -84,6 +86,8 @@ export function receiveUpdate(turn: Turn, update: PanelUpdate): Turn {
     steps.push({
       proposal, number: update.step + 1, status: proposal.needs_approval ? "pending" : runsAutomatically(proposal) ? "running" : "preview",
       element: update.element_label, thumbnail: update.thumbnail,
+      approvalDeadline: update.approval_deadline_ms === null ? undefined
+        : performance.now() + Math.max(0, update.approval_deadline_ms - Date.now()),
     });
     return { ...turn, steps, result: undefined };
   }
