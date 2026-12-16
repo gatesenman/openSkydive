@@ -1,6 +1,6 @@
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
-use skydive_platform::Platform;
+use skydive_platform::{Inspection, Platform};
 use std::io::{BufRead, Write};
 
 const VERSION: &str = "2025-03-26";
@@ -12,7 +12,7 @@ pub fn serve(platform: &dyn Platform, window: &str) -> Result<()> {
         handle(request, || {
             platform
                 .observe(window, false)
-                .map(|observation| super::inspection(&observation))
+                .and_then(|observation| Ok(serde_json::to_value(Inspection::from(observation))?))
         })
     })
 }

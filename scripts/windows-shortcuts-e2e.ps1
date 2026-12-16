@@ -1,4 +1,4 @@
-param([string]$Evidence = (Join-Path $HOME 'e2e-evidence'), [switch]$Early, [switch]$Responses, [switch]$Qwen, [switch]$ComputerUse)
+param([string]$Evidence = (Join-Path $HOME 'e2e-evidence'), [switch]$Early, [switch]$Responses, [switch]$Qwen, [switch]$ComputerUse, [switch]$Inspection)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root 'target/debug/openskydive-desktop.exe'
@@ -141,6 +141,20 @@ try {
         Write-Host 'SendInput Ctrl+Shift+Space: native panel hidden and restored'
     }
 
+    if ($Inspection) {
+        Pick 'Target window' $editor.MainWindowTitle -Refresh
+        Press 'Inspect target'
+        $null = Wait-For 'local inspection populated' {
+            $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
+                Where-Object { $_.Current.Name -match '^[1-9][0-9]* accessible elements' } | Select-Object -First 1
+        }
+        if (Named $window 'Disposable shortcut test document') { throw 'Inspection exposed the editor value' }
+        Press 'Refresh inspection'
+        Press 'Close inspection'
+        $null = Wait-For 'inspection closed' { -not (Named $window 'Inspect selected window') }
+        Write-Host 'Inspection: accessible elements shown without the scratch editor value'
+        return
+    }
     Press 'Settings'
     if ($Qwen) { Pick 'Provider' 'Qwen Omni (experimental)' }
     elseif ($ComputerUse) { Pick 'Provider' 'Gemini Computer Use' }

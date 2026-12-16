@@ -10,6 +10,50 @@ pub struct Window {
     pub title: String,
 }
 
+#[derive(Serialize)]
+pub struct Inspection {
+    window: String,
+    snapshot: String,
+    width: u32,
+    height: u32,
+    elements: Vec<InspectedElement>,
+}
+
+#[derive(Serialize)]
+struct InspectedElement {
+    id: String,
+    parent: Option<String>,
+    role: String,
+    label: String,
+    enabled: bool,
+    editable: bool,
+    rect: Rect,
+}
+
+impl From<Observation> for Inspection {
+    fn from(observation: Observation) -> Self {
+        Self {
+            window: observation.window,
+            snapshot: observation.snapshot,
+            width: observation.width,
+            height: observation.height,
+            elements: observation
+                .elements
+                .into_iter()
+                .map(|element| InspectedElement {
+                    id: element.id,
+                    parent: element.parent,
+                    role: element.role,
+                    label: element.label,
+                    enabled: element.enabled,
+                    editable: element.editable,
+                    rect: element.rect,
+                })
+                .collect(),
+        }
+    }
+}
+
 pub trait Platform {
     fn windows(&self) -> Result<Vec<Window>>;
     fn capture_window(&self, _: &str) -> Result<String> {

@@ -13,7 +13,7 @@ use openskydive_desktop::{
 use perception::Perception;
 use serde::Serialize;
 use skydive_brain::{Pending, Run, Step};
-use skydive_platform::{Native, Platform, Window};
+use skydive_platform::{Inspection, Native, Platform, Window};
 use skydive_protocol::{Action, Observation, Request, Status, Update};
 use std::sync::{
     Arc, Mutex,
@@ -839,6 +839,17 @@ async fn reobserve(window: WebviewWindow, target: String) -> Result<usize, Strin
 }
 
 #[tauri::command]
+async fn inspect_target(window: WebviewWindow, target: String) -> Result<Inspection, String> {
+    require_main(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        Native.observe(&target, false).map(Inspection::from)
+    })
+    .await
+    .map_err(error)?
+    .map_err(error)
+}
+
+#[tauri::command]
 async fn check_microphone(window: WebviewWindow) -> Result<bool, String> {
     require_main(&window)?;
     let (report, result) = oneshot::channel();
@@ -951,6 +962,7 @@ fn main() {
             voice::speak_reply,
             reject,
             reobserve,
+            inspect_target,
             check_microphone,
             open_microphone_privacy,
             start_watching,

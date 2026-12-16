@@ -1,6 +1,6 @@
 use anyhow::{Result, bail, ensure};
 use skydive_brain::{DecisionBackend, Demo, plan};
-use skydive_platform::{Native, Platform};
+use skydive_platform::{Inspection, Native, Platform};
 use skydive_protocol::{Element, Mode, Observation, Rect, Request};
 
 mod mcp;
@@ -71,7 +71,7 @@ async fn main() -> Result<()> {
             let observation = Native.observe(window, false)?;
             println!(
                 "{}",
-                serde_json::to_string_pretty(&inspection(&observation))?
+                serde_json::to_string_pretty(&Inspection::from(observation))?
             );
             Ok(())
         }
@@ -115,20 +115,6 @@ async fn main() -> Result<()> {
             "Usage: openskydive doctor | demo [request] | windows | inspect --window ID | run --window ID --text TEXT [--dry-run] [--quiet] | bench capture --window ID [--samples N] | decide --backend openai|jev --text TEXT | mcp --stdio --window ID"
         ),
     }
-}
-
-fn inspection(observation: &Observation) -> serde_json::Value {
-    serde_json::json!({
-        "window": observation.window,
-        "snapshot": observation.snapshot,
-        "width": observation.width,
-        "height": observation.height,
-        "elements": observation.elements.iter().map(|element| serde_json::json!({
-            "id": element.id, "parent": element.parent, "role": element.role,
-            "label": element.label, "enabled": element.enabled, "editable": element.editable,
-            "rect": element.rect,
-        })).collect::<Vec<_>>(),
-    })
 }
 
 struct RunOptions {
@@ -251,7 +237,7 @@ mod tests {
                 value: Some("fixture value".into()),
             }],
         };
-        let result = inspection(&observation);
+        let result = serde_json::to_value(Inspection::from(observation)).unwrap();
         assert_eq!(result["elements"][0]["parent"], "root");
         assert_eq!(result["elements"][0]["rect"]["width"], 5);
         assert!(result.get("jpeg").is_none());

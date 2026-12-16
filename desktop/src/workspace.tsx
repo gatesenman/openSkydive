@@ -4,6 +4,7 @@ import { ArrowUp, ChevronDown, CircleAlert, Eye, GripHorizontal, Maximize2, Mic,
 import { useEffect, useRef, useState } from "react";
 import { Conversation, Welcome } from "./conversation";
 import { useFloatingWindow } from "./floating";
+import { InspectionDialog } from "./inspection";
 import { usePerception } from "./perception";
 import type { Mode } from "./protocol";
 import { SettingsDialog } from "./settings";
@@ -21,6 +22,7 @@ export function Workspace() {
   const [theme, setTheme] = useState<Theme>(() => localStorage.getItem("openSkydive.theme") === "light" ? "light" : "dark");
   const [settings, setSettings] = useState(loadSettings);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [inspectionOpen, setInspectionOpen] = useState(false);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [active, setActive] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -34,7 +36,7 @@ export function Workspace() {
   const perception = usePerception(target, setNotice);
   const selected = windows.find(window => window.id === target);
   const locked = !!active;
-  const voice = useVoice(settings, !!selected && !settingsOpen, setDraft, start, setNotice);
+  const voice = useVoice(settings, !!selected && !settingsOpen && !inspectionOpen, setDraft, start, setNotice);
   const status = voice.state === "starting" ? "Starting mic" : voice.state === "transcribing" ? "Transcribing" : voice.state ? "Listening" : locked && liveMic && isLive(settings.provider) ? "Live mic on" : busy ? "Working" : locked ? "Review step" : perception.frame ? "Watching" : perception.enabled ? "Starting preview" : "Ready";
 
   async function refresh() {
@@ -218,9 +220,7 @@ export function Workspace() {
                 </select><ChevronDown size={12} />
               </label>
               <button type="button" className="icon-button tool-button" title="Refresh windows" aria-label="Refresh windows" disabled={locked} onClick={() => void refresh()}><RefreshCw size={14} /></button>
-              <button type="button" className="icon-button tool-button" title="Re-observe target" aria-label="Re-observe target" disabled={locked || !target} onClick={() => {
-                void invoke<number>("reobserve", { target }).then(count => setNotice(`Fresh observation: ${count} visible elements.`), error => setNotice(String(error)));
-              }}><ScanLine size={15} /></button>
+              <button type="button" className="icon-button tool-button" title="Inspect target" aria-label="Inspect target" disabled={locked || !!voice.state || !target} onClick={() => setInspectionOpen(true)}><ScanLine size={15} /></button>
             </div>
             <div className="composer-actions">
               <div className="segments" role="group" aria-label="Mode">
@@ -253,6 +253,7 @@ export function Workspace() {
           <div className="composer-hint"><span>{mode === "background" ? "Accessibility only. Every action asks first." : mode === "drive" ? "Risky actions ask first." : "Preview only. No input."}</span><button type="button" onClick={() => void stop()} title="Stop or clear the highlight · Ctrl+Shift+Backspace on Windows"><kbd>Esc</kbd> ×2 to stop</button></div>
         </footer>
         {settingsOpen && <SettingsDialog settings={settings} setSettings={setSettings} theme={theme} setTheme={setTheme} target={target} close={() => setSettingsOpen(false)} />}
+        {inspectionOpen && selected && <InspectionDialog key={target} target={target} title={selected.title} close={() => setInspectionOpen(false)} />}
       </>}
     </div>
   );
