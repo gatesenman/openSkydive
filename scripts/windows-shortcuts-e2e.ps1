@@ -1,7 +1,7 @@
-param([string]$Evidence = (Join-Path $HOME 'e2e-evidence'), [switch]$Early, [switch]$Responses, [switch]$Qwen, [switch]$ComputerUse, [switch]$Inspection, [switch]$Onboarding, [switch]$FinalScreenshots, [ValidateSet('en', 'zh-CN', 'ja', 'ko')][string]$Language)
+param([string]$Evidence = (Join-Path $HOME 'e2e-evidence'), [switch]$Early, [switch]$Responses, [switch]$Qwen, [switch]$ComputerUse, [switch]$Inspection, [switch]$Onboarding, [switch]$FinalScreenshots, [ValidateSet('en', 'zh-CN', 'ja', 'ko')][string]$Language, [string]$DesktopExe)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $root 'target/debug/openskydive-desktop.exe'
+$exe = if ($DesktopExe) { (Resolve-Path -LiteralPath $DesktopExe).Path } else { Join-Path $root 'target/debug/openskydive-desktop.exe' }
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 if ($FinalScreenshots -or $Language) { Add-Type -AssemblyName System.Drawing }
 Add-Type @'
@@ -66,6 +66,7 @@ function Press($Name) {
     if ($node.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
         $pattern.Invoke()
     } else {
+        if (-not ('ShortcutInput' -as [type])) { & "$PSScriptRoot/windows-sendinput.ps1" }
         $point = $node.GetClickablePoint()
         [ShortcutInput]::Click($point.X, $point.Y)
     }
@@ -184,6 +185,12 @@ try {
         Press 'Settings'
         $null = Wait-For 'settings visible' { Named $window 'Close settings' }
         Save-FinalScreen 'settings'
+        if ($FinalScreenshots) {
+            Mode 'Light'
+            Press 'Done'
+            $null = Wait-For 'light workspace visible' { -not (Named $window 'Close settings') -and (Named $window 'Message') }
+            Save-FinalScreen 'light'
+        }
         return
     }
     if (Named $window 'Set up later') { Press 'Set up later' }

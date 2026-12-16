@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
+  <title>openSkydive — Your desktop companion</title>
+  <defs>
+    <radialGradient id="glow" cx=".18" cy=".48" r=".74"><stop stop-color="#513A60"/><stop offset="1" stop-color="#251A30"/></radialGradient>
+  </defs>
+  <rect width="1280" height="640" fill="url(#glow)"/>
+  <rect x="19" y="19" width="1242" height="602" rx="30" fill="none" stroke="#B394F7" stroke-opacity=".24"/>
+  <g transform="translate(0 120)">
+    <circle cx="246" cy="200" r="118" fill="#251A30" stroke="#B394F7" stroke-opacity=".35"/>
+    <g transform="translate(151 99) scale(1.46)">
+      <path fill="#B394F7" d="M12 53c0-20 16-36 36-36h22c20 0 36 16 36 36S90 89 70 89H54l-13 17c-3 4-9 2-9-3V85A36 36 0 0 1 12 53Z"/>
+      <path d="M43 50v8m29-8v8" fill="none" stroke="#251A30" stroke-width="9" stroke-linecap="round"/>
+      <path fill="#F5A97C" d="M102 73a3 3 0 0 1 4 0l5 9 9 5a3 3 0 0 1 0 5l-9 5-5 9a3 3 0 0 1-4 0l-5-9-9-5a3 3 0 0 1 0-5l9-5Z"/>
+    </g>
+    <text x="432" y="138" fill="#F5A97C" font-family="Segoe UI, sans-serif" font-weight="650" font-size="17" letter-spacing="4">OPEN SOURCE · DESKTOP COMPANION</text>
+    <text x="426" y="234" fill="#F0EEF6" font-family="Segoe UI, sans-serif" font-weight="700" font-size="94" letter-spacing="-5">openSkydive</text>
+    <text x="432" y="286" fill="#E1D2F7" font-family="Segoe UI, sans-serif" font-size="29">Pick a window. Stay in control.</text>
+  </g>
+</svg>

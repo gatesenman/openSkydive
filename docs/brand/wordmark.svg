@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="550" height="128" viewBox="0 0 550 128">
+  <title>openSkydive — Waypoint lockup</title>
+  <path fill="#B394F7" d="M12 53c0-20 16-36 36-36h22c20 0 36 16 36 36S90 89 70 89H54l-13 17c-3 4-9 2-9-3V85A36 36 0 0 1 12 53Z"/>
+  <path d="M43 50v8m29-8v8" fill="none" stroke="#251A30" stroke-width="9" stroke-linecap="round"/>
+  <path fill="#F5A97C" d="M102 73a3 3 0 0 1 4 0l5 9 9 5a3 3 0 0 1 0 5l-9 5-5 9a3 3 0 0 1-4 0l-5-9-9-5a3 3 0 0 1 0-5l9-5Z"/>
+  <text x="144" y="86" fill="#251A30" font-family="Segoe UI, sans-serif" font-weight="700" font-size="66" letter-spacing="-3">openSkydive</text>
+</svg>
