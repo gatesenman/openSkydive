@@ -6,7 +6,7 @@
 
 **实时语音控制电脑。** 选中一个窗口，点麦克风开始 Live 对话，或按住 Windows 的 `Ctrl+Space` 说出指令。悬浮窗显示听到的内容和正在执行的步骤；关键操作仍由你批准。
 
-[English](README.en.md) · [下载安装](https://github.com/gatesenman/openSkydive/releases) · [更新日志](CHANGELOG.md) · [v0.1.0 发布说明](docs/RELEASE_NOTES_v0.1.0.md)
+[English](README.en.md) · [下载安装](https://github.com/gatesenman/openSkydive/releases) · [更新日志](CHANGELOG.md) · [v0.1.1 发布说明](docs/RELEASE_NOTES_v0.1.1.md)
 
 openSkydive 受 [Freefall](docs/PARITY.md) 启发，是独立的 Rust/Tauri 开源实现。窗口读写和原生快捷键目前只支持 Windows；macOS 和 Linux 的安装包不代表有同等桌面控制能力。
 

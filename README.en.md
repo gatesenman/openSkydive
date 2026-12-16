@@ -23,7 +23,7 @@ Download the package for your platform from [Releases](https://github.com/gatese
 Windows NSIS (`.exe`) or MSI, macOS DMG, or Linux DEB or AppImage, once
 published. Tagged builds produce unsigned installers in a draft for review.
 macOS and Linux bundles do not imply native observation support. See the
-[screenshot gallery](README.md#截图演示) and [v0.1.0 release notes](docs/RELEASE_NOTES_v0.1.0.md).
+[screenshot gallery](README.md#截图演示) and [v0.1.1 release notes](docs/RELEASE_NOTES_v0.1.1.md).
 
 ```sh
 cargo run -p openskydive -- doctor

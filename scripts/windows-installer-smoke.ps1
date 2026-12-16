@@ -1,5 +1,5 @@
 param(
-    [string]$Installer = (Join-Path $PSScriptRoot '../target/release/bundle/nsis/openSkydive_0.1.0_x64-setup.exe'),
+    [string]$Installer = (Join-Path $PSScriptRoot '../target/release/bundle/nsis/openSkydive_0.1.1_x64-setup.exe'),
     [string]$Evidence = (Join-Path $HOME 'e2e-evidence')
 )
 $ErrorActionPreference = 'Stop'
