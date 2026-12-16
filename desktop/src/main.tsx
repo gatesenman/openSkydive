@@ -3,7 +3,10 @@ import { listen } from "@tauri-apps/api/event";
 import { ArrowDownRight, MousePointer2 } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createRoot } from "react-dom/client";
+import { resolveLanguage } from "./locale";
+import { translate, translateIntent } from "./messages";
 import { Workspace } from "./workspace";
+import { loadSettings } from "./workspace-state";
 import "./style.css";
 
 const avatar = new URL("../icon.svg", import.meta.url).href;
@@ -32,6 +35,7 @@ function Overlay() {
 }
 
 function CompanionFlight({ scene }: { scene: Scene }) {
+  const language = resolveLanguage(loadSettings().language);
   const cursor = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const node = cursor.current;
@@ -70,15 +74,15 @@ function CompanionFlight({ scene }: { scene: Scene }) {
   return <div className="scene">
     <div style={{ position: "absolute", inset: 0, clipPath: outlineMask }}>
       {scene.mark === "arrow"
-        ? <ArrowDownRight className="annotation-arrow" style={{ left, top }} role="img" aria-label="Arrow annotation" />
+        ? <ArrowDownRight className="annotation-arrow" style={{ left, top }} role="img" aria-label={translate(language, "Arrow annotation")} />
         : <div className="outline" data-circle={scene.mark === "circle"} style={{ left, top, width, height }}
-            role={scene.mark === "circle" ? "img" : undefined} aria-label={scene.mark === "circle" ? "Circle annotation" : undefined} />}
+            role={scene.mark === "circle" ? "img" : undefined} aria-label={scene.mark === "circle" ? translate(language, "Circle annotation") : undefined} />}
     </div>
     {scene.mark === "flight" && <div className="scene-flight" style={flight} ref={cursor}>
       <MousePointer2 size={18} className="scene-pointer" aria-hidden />
       <div className="scene-buddy" data-left={scene.label_left}>
         <img src={avatar} alt="" />
-        <span>{scene.intent}</span>
+        <span>{translateIntent(language, scene.intent)}</span>
       </div>
     </div>}
   </div>;

@@ -6,6 +6,9 @@ import { Conversation, Welcome } from "./conversation";
 import { useFloatingWindow } from "./floating";
 import { HistoryDialog } from "./history";
 import { InspectionDialog } from "./inspection";
+import { LanguageContext } from "./i18n";
+import { localCommand, resolveLanguage } from "./locale";
+import { translate } from "./messages";
 import { usePerception } from "./perception";
 import { PolicyDialog } from "./policy";
 import type { Mode, Proposal, Status } from "./protocol";
@@ -29,6 +32,9 @@ export function Workspace() {
   const [draft, setDraft] = useState("");
   const [theme, setTheme] = useState<Theme>(() => localStorage.getItem("openSkydive.theme") === "light" ? "light" : "dark");
   const [settings, setSettings] = useState(loadSettings);
+  const language = resolveLanguage(settings.language);
+  const nativeSettings = { ...settings, language };
+  const t = (source: string) => translate(language, source);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [setupOpen, setSetupOpen] = useState(needsOnboarding);
   const [inspectionOpen, setInspectionOpen] = useState(false);
@@ -53,9 +59,9 @@ export function Workspace() {
   const perception = usePerception(target, setNotice);
   const selected = windows.find(window => window.id === target);
   const locked = !!active;
-  const voice = useVoice(settings, !!selected && !settingsOpen && !setupOpen && !inspectionOpen && !historyOpen && !policyOpen, setDraft,
-    (text, capture) => start(text, false, capture), setNotice);
-  const status = voice.state === "starting" ? "Starting mic" : voice.state === "transcribing" ? "Transcribing" : voice.state ? "Listening" : locked && liveMic && isLive(settings.provider) ? "Live mic on" : busy ? "Working" : locked ? "Review step" : perception.frame ? "Watching" : perception.enabled ? "Starting preview" : "Ready";
+  const voice = useVoice(nativeSettings, !!selected && !settingsOpen && !setupOpen && !inspectionOpen && !historyOpen && !policyOpen, setDraft,
+    (text, capture) => dispatch(text, capture), setNotice);
+  const status = t(voice.state === "starting" ? "Starting mic" : voice.state === "transcribing" ? "Transcribing" : voice.state ? "Listening" : locked && liveMic && isLive(settings.provider) ? "Live mic on" : busy ? "Working" : locked ? "Review step" : perception.frame ? "Watching" : perception.enabled ? "Starting preview" : "Ready");
 
   async function refresh() {
     try {
@@ -86,6 +92,7 @@ export function Workspace() {
     return () => { for (const listener of [subscription, liveErrors, liveNotices, latencySamples]) void listener.then(unlisten => unlisten()); };
   }, []);
   useEffect(() => { saveSettings(settings); }, [settings]);
+  useEffect(() => { document.documentElement.lang = language; }, [language]);
   useEffect(() => { saveAudit(audit); }, [audit]);
   useEffect(() => { localStorage.setItem("openSkydive.theme", theme); }, [theme]);
   useEffect(() => { if (chat.current) chat.current.scrollTop = chat.current.scrollHeight; }, [turns, busy, floating.collapsed]);
@@ -113,7 +120,7 @@ export function Workspace() {
           if (next.proposal?.mode === "drive" || next.proposal?.mode === "background" || !next.proposal) current.current = undefined;
         }
         if (next.status === "done" && next.note && settings.spoken_reply !== "off" && !voice.state) {
-          void invoke("speak_reply", { settings, text: next.note, provider: settings.spoken_reply === "provider" })
+          void invoke("speak_reply", { settings: nativeSettings, text: t(next.note), provider: settings.spoken_reply === "provider" })
             .catch(error => setNotice(String(error)));
         }
         return;
@@ -153,16 +160,24 @@ export function Workspace() {
     ]);
     setActive(id);
     void perform(run, async () => {
-      const update = await invoke<PanelUpdate>("propose", { request: { window: target, request, mode }, settings, liveMic, listenFirst, voiceCapture });
+      const update = await invoke<PanelUpdate>("propose", { request: { window: target, request, mode }, settings: nativeSettings, liveMic, listenFirst, voiceCapture });
       await apply(run, update);
     });
   }
 
-  function send() {
-    if (!selected) return;
-    if (draft.trim().toLowerCase() === "continue" && resumable?.target === target && !locked && !isLive(settings.provider)) continuation();
-    else if (draft.trim()) start(draft.trim());
+  function dispatch(text: string, capture?: number) {
+    const command = localCommand(text);
+    if (command === "stop") { setDraft(""); void stop(); }
+    else if (command === "continue") {
+      if (resumable?.target === target && !locked && !isLive(settings.provider)) continuation();
+      else setNotice("No interrupted task can be continued.");
+    }
+    else if (text.trim()) start(text.trim(), false, capture);
     else if (isLive(settings.provider) && liveMic && !locked) start("Listen for my spoken instruction.", true);
+  }
+
+  function send() {
+    if (selected) dispatch(draft);
   }
 
   function continuation() {
@@ -176,7 +191,7 @@ export function Workspace() {
     edit(run.id, turn => ({ ...turn, result: undefined }));
     setActive(run.id);
     void perform(run, async () => {
-      const update = await invoke<PanelUpdate>("continue_task", { settings, target });
+      const update = await invoke<PanelUpdate>("continue_task", { settings: nativeSettings, target });
       await apply(run, update);
     });
   }
@@ -204,13 +219,13 @@ export function Workspace() {
   }
 
   const mic = settings.provider === "open_ai" ? <button type="button" className="icon-button tool-button"
-    aria-label="Hold to talk" aria-pressed={!!voice.state} title="Hold to talk · Ctrl+Space on Windows" disabled={!selected}
+    aria-label={t("Hold to talk")} aria-pressed={!!voice.state} title={t("Hold to talk · Ctrl+Space on Windows")} disabled={!selected}
     onPointerDown={event => { if (event.button === 0) { event.currentTarget.setPointerCapture(event.pointerId); voice.start(); } }}
     onPointerUp={voice.finish} onPointerCancel={voice.finish} onLostPointerCapture={voice.finish}
     onKeyDown={event => { if (event.key === " " && !event.repeat) { event.preventDefault(); voice.start(); } }}
     onKeyUp={event => { if (event.key === " ") { event.preventDefault(); voice.finish(); } }}
   ><Mic size={16} /></button> : isLive(settings.provider) ? <button type="button" className="icon-button tool-button"
-    aria-label="Live microphone" aria-pressed={liveMic} title={liveMic ? "Mute Live mic" : "Enable mic during Live tasks"}
+    aria-label={t("Live microphone")} aria-pressed={liveMic} title={t(liveMic ? "Mute Live mic" : "Enable mic during Live tasks")}
     onClick={() => {
       setLiveMic(!liveMic);
       void invoke("live_mute", { muted: liveMic }).catch(error => setNotice(String(error)));
@@ -218,8 +233,9 @@ export function Workspace() {
   >{liveMic ? <Mic size={16} /> : <MicOff size={16} />}</button> : null;
 
   return (
+    <LanguageContext.Provider value={language}>
     <div className={floating.collapsed ? "mini-wrap" : "shell"} data-theme={theme}>
-      {floating.collapsed ? <section className="mini-pill" aria-label="openSkydive mini mode" onPointerDown={event => {
+      {floating.collapsed ? <section className="mini-pill" aria-label={t("openSkydive mini mode")} onPointerDown={event => {
         if (event.button === 0 && !(event.target as HTMLElement).closest("button")) floating.drag();
       }}>
         <img src={avatar} alt="" />
@@ -228,8 +244,8 @@ export function Workspace() {
           <span>{selected?.title ?? "openSkydive"}</span>
         </div>
         {mic}
-        <button type="button" className="icon-button" title="Stop or clear the highlight" aria-label="Stop task" onClick={() => void stop()}><Square size={13} fill="currentColor" /></button>
-        <button type="button" className="icon-button" title="Open full chat" aria-label="Expand from mini mode" disabled={floating.moving} onClick={() => void floating.toggle()}><Maximize2 size={14} /></button>
+        <button type="button" className="icon-button" title={t("Stop or clear the highlight")} aria-label={t("Stop task")} onClick={() => void stop()}><Square size={13} fill="currentColor" /></button>
+        <button type="button" className="icon-button" title={t("Open full chat")} aria-label={t("Expand from mini mode")} disabled={floating.moving} onClick={() => void floating.toggle()}><Maximize2 size={14} /></button>
       </section> : <>
         <header className="drag-strip" onPointerDown={event => {
           if (event.button === 0 && !(event.target as HTMLElement).closest("button")) floating.drag();
@@ -237,9 +253,9 @@ export function Workspace() {
           <img src={avatar} alt="" /><strong>openSkydive</strong>
           <span className="drag-handle"><GripHorizontal size={18} /></span>
           <span className="session-status" title={status}><span className="live-dot" data-busy={busy} />{status}</span>
-          <button type="button" className="icon-button" aria-label="Action history" disabled={locked} onClick={() => setHistoryOpen(true)}><History size={16} /></button>
-          <button type="button" className="icon-button" aria-label="Settings" disabled={locked} onClick={() => setSettingsOpen(true)}><Settings2 size={17} /></button>
-          <button type="button" className="icon-button" aria-label="Switch to mini mode" title="Mini mode" disabled={floating.moving} onClick={() => void floating.toggle()}><Minus size={17} /></button>
+          <button type="button" className="icon-button" aria-label={t("Action history")} disabled={locked} onClick={() => setHistoryOpen(true)}><History size={16} /></button>
+          <button type="button" className="icon-button" aria-label={t("Settings")} disabled={locked} onClick={() => setSettingsOpen(true)}><Settings2 size={17} /></button>
+          <button type="button" className="icon-button" aria-label={t("Switch to mini mode")} title={t("Mini mode")} disabled={floating.moving} onClick={() => void floating.toggle()}><Minus size={17} /></button>
         </header>
         <main className="chat" ref={chat}>
           {!turns.length ? <Welcome target={selected?.title} demo={settings.provider === "demo"} suggest={request => { setDraft(request); textarea.current?.focus(); }} /> :
@@ -247,75 +263,75 @@ export function Workspace() {
         </main>
         <footer className="composer-wrap">
           {resumable?.target === target && !locked && !isLive(settings.provider) &&
-            <button type="button" className="button secondary" onClick={continuation}>Continue interrupted task</button>}
+            <button type="button" className="button secondary" onClick={continuation}>{t("Continue interrupted task")}</button>}
           <details open={latencyOpen} onToggle={event => setLatencyOpen(event.currentTarget.open)} className="latency-panel">
-            <summary>Latency</summary>
-            <dl aria-label="Latest latency samples">
+            <summary>{t("Latency")}</summary>
+            <dl aria-label={t("Latest latency samples")}>
               {latencyStages.map(([stage, label]) => <div key={stage}>
-                <dt>{label}</dt><dd>{latency[stage] === undefined ? "Not measured" : `${latency[stage]} ms`}</dd>
+                <dt>{t(label)}</dt><dd>{latency[stage] === undefined ? t("Not measured") : `${latency[stage]} ms`}</dd>
               </div>)}
             </dl>
           </details>
-          {notice && <p className="notice" role="status"><CircleAlert size={13} /> {notice}</p>}
-          {liveNotice && <p className="notice" role="status">Live assistant: {liveNotice}</p>}
+          {notice && <p className="notice" role="status"><CircleAlert size={13} /> {t(notice)}</p>}
+          {liveNotice && <p className="notice" role="status">{t("Live assistant:")} {t(liveNotice)}</p>}
           <form className="composer" onSubmit={event => { event.preventDefault(); send(); }}>
-            <textarea ref={textarea} aria-label="Message" rows={2} placeholder={locked ? "Change direction…" : "Ask me to do something…"} maxLength={2000} value={draft}
+            <textarea ref={textarea} aria-label={t("Message")} rows={2} placeholder={t(locked ? "Change direction…" : "Ask me to do something…")} maxLength={2000} value={draft}
               onChange={event => setDraft(event.target.value)} onKeyDown={event => {
                 if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); }
               }} />
             <div className="composer-tools">
-              <label className="picker model-picker" title={modelLabel(settings)}>
-                <select aria-label="Model provider" value={settings.provider} disabled={locked || !!voice.state} onChange={event => {
+              <label className="picker model-picker" title={t(modelLabel(settings))}>
+                <select aria-label={t("Model provider")} value={settings.provider} disabled={locked || !!voice.state} onChange={event => {
                   const provider = event.target.value as Provider;
-                  setSettings({ ...defaults, show_image: settings.show_image, provider });
+                  setSettings({ ...defaults, show_image: settings.show_image, language: settings.language, provider });
                   if (provider !== "demo") setSettingsOpen(true);
                 }}>
-                  {providers.map(([value, label]) => <option key={value} value={value}>{value === settings.provider ? modelLabel(settings) : label}</option>)}
+                  {providers.map(([value, label]) => <option key={value} value={value}>{t(value === settings.provider ? modelLabel(settings) : label)}</option>)}
                 </select><ChevronDown size={12} />
               </label>
               <label className="picker target-picker" title={selected?.title}>
                 <Monitor size={13} />
-                <select aria-label="Target window" value={target} disabled={locked || !!voice.state} onChange={event => {
+                <select aria-label={t("Target window")} value={target} disabled={locked || !!voice.state} onChange={event => {
                   if (current.current) void stop();
                   perception.stop();
                   setTarget(event.target.value);
                 }}>
-                  <option value="">Choose window</option>
+                  <option value="">{t("Choose window")}</option>
                   {windows.map(window => <option key={window.id} value={window.id}>{window.title}</option>)}
                 </select><ChevronDown size={12} />
               </label>
-              <button type="button" className="icon-button tool-button" title="Refresh windows" aria-label="Refresh windows" disabled={locked} onClick={() => void refresh()}><RefreshCw size={14} /></button>
-              <button type="button" className="icon-button tool-button" title="Inspect target" aria-label="Inspect target" disabled={locked || !!voice.state || !target} onClick={() => setInspectionOpen(true)}><ScanLine size={15} /></button>
+              <button type="button" className="icon-button tool-button" title={t("Refresh windows")} aria-label={t("Refresh windows")} disabled={locked} onClick={() => void refresh()}><RefreshCw size={14} /></button>
+              <button type="button" className="icon-button tool-button" title={t("Inspect target")} aria-label={t("Inspect target")} disabled={locked || !!voice.state || !target} onClick={() => setInspectionOpen(true)}><ScanLine size={15} /></button>
             </div>
             <div className="composer-actions">
-              <div className="segments" role="group" aria-label="Mode">
+              <div className="segments" role="group" aria-label={t("Mode")}>
                 {modes.map(([value, label]) => <button key={value} type="button" aria-pressed={mode === value} disabled={locked || !!voice.state} onClick={() => {
                   if (current.current) void stop();
                   setMode(value);
-                }}>{label}</button>)}
+                }}>{t(label)}</button>)}
               </div>
               <div className="flex items-center gap-2">
                 {mic}
                 {locked ? <>
-                  {!!draft.trim() && <button className="button secondary redirect-button" type="submit">Redirect</button>}
-                  <button className="send-button stop-button" type="button" aria-label="Stop task" title="Stop task · Esc twice" onClick={() => void stop()}><Square size={15} fill="currentColor" /></button>
-                </> : <button className="send-button" type="submit" aria-label={draft.trim() ? "Send message" : "Start Live listening"} disabled={!target || (!draft.trim() && !(isLive(settings.provider) && liveMic))}><ArrowUp size={19} strokeWidth={2.4} /></button>}
+                  {!!draft.trim() && <button className="button secondary redirect-button" type="submit">{t("Redirect")}</button>}
+                  <button className="send-button stop-button" type="button" aria-label={t("Stop task")} title={t("Stop task · Esc twice")} onClick={() => void stop()}><Square size={15} fill="currentColor" /></button>
+                </> : <button className="send-button" type="submit" aria-label={draft.trim() ? t("Send message") : t("Start Live listening")} disabled={!target || (!draft.trim() && !(isLive(settings.provider) && liveMic))}><ArrowUp size={19} strokeWidth={2.4} /></button>}
               </div>
             </div>
           </form>
           <div className="watch-control">
-            {locked && isLive(settings.provider) && settings.share_image && <span><Eye size={13} /> Sharing selected window with Live</span>}
-            {perception.frame && <img src={`data:image/jpeg;base64,${perception.frame}`} alt="Live preview of the selected window" />}
+            {locked && isLive(settings.provider) && settings.share_image && <span><Eye size={13} /> {t("Sharing selected window with Live")}</span>}
+            {perception.frame && <img src={`data:image/jpeg;base64,${perception.frame}`} alt={t("Live preview of the selected window")} />}
             <button type="button" aria-pressed={perception.enabled} disabled={!target} onClick={() => {
               if (perception.enabled) perception.stop();
               else { setNotice(""); perception.start(); }
-            }} title="Preview the selected window locally; live frames are not sent to a provider">
+            }} title={t("Preview the selected window locally; live frames are not sent to a provider")}>
               <Eye size={13} />
-              {perception.frame ? "Watching locally" : perception.enabled ? "Starting preview…" : "Watch selected window"}
-              {perception.enabled && <span> · Stop</span>}
+              {t(perception.frame ? "Watching locally" : perception.enabled ? "Starting preview…" : "Watch selected window")}
+              {perception.enabled && <span> · {t("Stop")}</span>}
             </button>
           </div>
-          <div className="composer-hint"><span>{mode === "background" ? "Accessibility only. Every action asks first." : mode === "drive" ? "Risky actions ask first." : "Preview only. No input."}</span><button type="button" onClick={() => void stop()} title="Stop or clear the highlight · Ctrl+Shift+Backspace on Windows"><kbd>Esc</kbd> ×2 to stop</button></div>
+          <div className="composer-hint"><span>{t(mode === "background" ? "Accessibility only. Every action asks first." : mode === "drive" ? "Risky actions ask first." : "Preview only. No input.")}</span><button type="button" onClick={() => void stop()} title={t("Stop or clear the highlight · Ctrl+Shift+Backspace on Windows")}><kbd>Esc</kbd> {t("×2 to stop")}</button></div>
         </footer>
         {(setupOpen || settingsOpen) && <SettingsDialog key={setupOpen ? "setup" : "settings"} settings={settings} setSettings={setSettings} theme={theme} setTheme={setTheme} target={target}
           close={() => { setSetupOpen(false); setSettingsOpen(false); }} startSetup={() => setSetupOpen(true)}
@@ -328,5 +344,6 @@ export function Workspace() {
         {policyOpen && <PolicyDialog target={target} close={() => setPolicyOpen(false)} />}
       </>}
     </div>
+    </LanguageContext.Provider>
   );
 }

@@ -156,27 +156,33 @@ async fn decide(
 
 fn instant(request: &str, observation: &Observation) -> Result<Option<Action>> {
     Ok(match request.trim().to_ascii_lowercase().as_str() {
-        "show editor" => Some(Action::Highlight {
-            target: Target::Element {
-                id: editor(observation)?.id.clone(),
-            },
-            intent: "Use this editable field.".into(),
-        }),
-        "show window" => Some(Action::Highlight {
-            target: Target::Visual {
-                rect: Rect {
-                    x: 0,
-                    y: 0,
-                    width: observation.width,
-                    height: observation.height,
+        "show editor" | "显示编辑器" | "エディターを表示" | "편집기 표시" => {
+            Some(Action::Highlight {
+                target: Target::Element {
+                    id: editor(observation)?.id.clone(),
                 },
-            },
-            intent: "This is the selected window.".into(),
-        }),
-        "focus window" => Some(Action::FocusWindow {
-            intent: String::new(),
-        }),
-        "select all" => Some(Action::KeyChord {
+                intent: "Use this editable field.".into(),
+            })
+        }
+        "show window" | "显示窗口" | "ウィンドウを表示" | "창 표시" => {
+            Some(Action::Highlight {
+                target: Target::Visual {
+                    rect: Rect {
+                        x: 0,
+                        y: 0,
+                        width: observation.width,
+                        height: observation.height,
+                    },
+                },
+                intent: "This is the selected window.".into(),
+            })
+        }
+        "focus window" | "聚焦窗口" | "ウィンドウにフォーカス" | "창에 포커스" => {
+            Some(Action::FocusWindow {
+                intent: String::new(),
+            })
+        }
+        "select all" | "全选" | "すべて選択" | "모두 선택" => Some(Action::KeyChord {
             element: editor(observation)?.id.clone(),
             chord: Chord {
                 ctrl: true,
@@ -186,14 +192,18 @@ fn instant(request: &str, observation: &Observation) -> Result<Option<Action>> {
             },
             intent: String::new(),
         }),
-        "launch calculator" => Some(Action::LaunchApp {
-            app: LocalApp::Calculator,
-            intent: String::new(),
-        }),
-        "launch notepad" => Some(Action::LaunchApp {
-            app: LocalApp::Notepad,
-            intent: String::new(),
-        }),
+        "launch calculator" | "打开计算器" | "電卓を開く" | "계산기 열기" => {
+            Some(Action::LaunchApp {
+                app: LocalApp::Calculator,
+                intent: String::new(),
+            })
+        }
+        "launch notepad" | "打开记事本" | "メモ帳を開く" | "메모장 열기" => {
+            Some(Action::LaunchApp {
+                app: LocalApp::Notepad,
+                intent: String::new(),
+            })
+        }
         _ => None,
     })
 }
@@ -1075,6 +1085,28 @@ mod tests {
             instant("show editor", &frame).unwrap_err().to_string(),
             "No editable field was found"
         );
+    }
+
+    #[test]
+    fn instant_commands_accept_all_supported_languages() {
+        let frame = observation();
+        for phrase in [
+            "show editor",
+            "显示编辑器",
+            "エディターを表示",
+            "편집기 표시",
+        ] {
+            assert!(matches!(
+                instant(phrase, &frame).unwrap(),
+                Some(Action::Highlight { .. })
+            ));
+        }
+        for phrase in ["select all", "全选", "すべて選択", "모두 선택"] {
+            assert!(matches!(
+                instant(phrase, &frame).unwrap(),
+                Some(Action::KeyChord { .. })
+            ));
+        }
     }
 
     #[tokio::test]

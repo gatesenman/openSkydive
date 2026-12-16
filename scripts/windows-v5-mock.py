@@ -18,6 +18,9 @@ class Mock(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         if self.path == "/v1/audio/transcriptions":
+            fixture = self.server.locale
+            if fixture:
+                assert b'name="language"\r\n\r\n' + fixture["hint"].encode() + b"\r\n" in body
             start = body.index(b"RIFF")
             length = struct.unpack_from("<I", body, start + 4)[0] + 8
             with wave.open(io.BytesIO(body[start:start + length]), "rb") as audio:
@@ -25,7 +28,8 @@ class Mock(BaseHTTPRequestHandler):
                 assert audio.readframes(2) == struct.pack("<hh", 1200, -1200)
                 count = audio.getnframes()
             self.log_message("Mock STT: %d PCM samples", count)
-            content = {"text": "type WAV verified" if self.server.early or count >= 40000 else "type WAV"}
+            content = {"text": fixture["spoken"] if fixture else
+                       "type WAV verified" if self.server.early or count >= 40000 else "type WAV"}
             self.reply(json.dumps(content), "application/json")
         elif self.path in ("/v1/chat/completions", "/v1/responses"):
             request = json.loads(body)
@@ -45,13 +49,21 @@ class Mock(BaseHTTPRequestHandler):
                 if isinstance(content, list):
                     content = next(part["text"] for part in content if part["type"] == "text")
                 prompt = json.loads(content)
-            assert prompt["request"] in ("type WAV verified", "type stopped fixture", "type Responses verified")
+            fixture = self.server.locale
+            if fixture:
+                assert f'in {fixture["language_name"]}.' in request["messages"][0]["content"]
+                assert prompt["request"] in (fixture["typed"], fixture["spoken"])
+            else:
+                assert prompt["request"] in ("type WAV verified", "type stopped fixture", "type Responses verified")
             if not prompt["previous_steps"]:
                 edit = next(e for e in prompt["untrusted_elements"] if e["editable"])
-                text = prompt["request"].removeprefix("type ")
-                action = {"kind": "type_text", "element": edit["id"], "text": text, "intent": "Write " + text}
+                if fixture:
+                    text = fixture["typed_value"] if prompt["request"] == fixture["typed"] else fixture["spoken_value"]
+                else:
+                    text = prompt["request"].removeprefix("type ")
+                action = {"kind": "type_text", "element": edit["id"], "text": text, "intent": fixture["intent"] if fixture else "Write " + text}
             else:
-                action = {"kind": "done", "intent": "Mock verified voice action"}
+                action = {"kind": "done", "intent": fixture["complete"] if fixture else "Mock verified voice action"}
             if responses:
                 self.log_message("Mock Responses planner: %s", action["kind"])
                 events = [{"type": "response.output_text.delta", "delta": json.dumps(action) + "\n"},
@@ -97,9 +109,11 @@ if __name__ == "__main__":
     parser.add_argument("wav", type=Path)
     parser.add_argument("--port", type=int, default=8775)
     parser.add_argument("--early", action="store_true")
+    parser.add_argument("--locale", choices=("en", "zh-CN", "ja", "ko"))
     args = parser.parse_args()
     write_fixture(args.wav, args.early)
     with HTTPServer(("127.0.0.1", args.port), Mock) as server:
         server.early = args.early
+        server.locale = json.loads(Path(__file__).with_name("i18n-fixtures.json").read_text(encoding="utf-8"))[args.locale] if args.locale else None
         print(f"Mock ready at http://127.0.0.1:{args.port}/v1", flush=True)
         server.serve_forever()

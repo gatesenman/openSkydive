@@ -20,6 +20,39 @@ pub enum Provider {
     QwenOmni,
 }
 
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+pub enum Language {
+    #[default]
+    #[serde(rename = "en")]
+    English,
+    #[serde(rename = "zh-CN")]
+    Chinese,
+    #[serde(rename = "ja")]
+    Japanese,
+    #[serde(rename = "ko")]
+    Korean,
+}
+
+impl Language {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::Chinese => "zh",
+            Self::Japanese => "ja",
+            Self::Korean => "ko",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::English => "English",
+            Self::Chinese => "Simplified Chinese",
+            Self::Japanese => "Japanese",
+            Self::Korean => "Korean",
+        }
+    }
+}
+
 impl Provider {
     pub fn is_live(self) -> bool {
         matches!(
@@ -37,6 +70,8 @@ pub struct Settings {
     pub share_image: bool,
     #[serde(default)]
     pub show_image: bool,
+    #[serde(default)]
+    pub language: Language,
 }
 
 impl Settings {
@@ -69,12 +104,10 @@ impl Settings {
             _ => anyhow::bail!("Live providers require a session"),
         };
         let key = self.key()?;
-        Ok(Box::new(HttpPlanner::new(
-            vendor,
-            &self.endpoint,
-            self.model.clone(),
-            key.as_deref(),
-        )?))
+        Ok(Box::new(
+            HttpPlanner::new(vendor, &self.endpoint, self.model.clone(), key.as_deref())?
+                .with_reply_language(self.language.name()),
+        ))
     }
 
     fn key(&self) -> Result<Option<String>> {

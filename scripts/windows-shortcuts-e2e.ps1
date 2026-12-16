@@ -1,9 +1,9 @@
-param([string]$Evidence = (Join-Path $HOME 'e2e-evidence'), [switch]$Early, [switch]$Responses, [switch]$Qwen, [switch]$ComputerUse, [switch]$Inspection, [switch]$Onboarding, [switch]$FinalScreenshots)
+param([string]$Evidence = (Join-Path $HOME 'e2e-evidence'), [switch]$Early, [switch]$Responses, [switch]$Qwen, [switch]$ComputerUse, [switch]$Inspection, [switch]$Onboarding, [switch]$FinalScreenshots, [ValidateSet('en', 'zh-CN', 'ja', 'ko')][string]$Language)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root 'target/debug/openskydive-desktop.exe'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-if ($FinalScreenshots) { Add-Type -AssemblyName System.Drawing }
+if ($FinalScreenshots -or $Language) { Add-Type -AssemblyName System.Drawing }
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -44,7 +44,7 @@ function Named($Scope, $Name, $Type) {
 }
 
 function Save-FinalScreen($Name) {
-    if (-not $FinalScreenshots) { return }
+    if (-not ($FinalScreenshots -or $Language)) { return }
     Start-Sleep -Milliseconds 300
     $rect = $window.Current.BoundingRectangle
     $size = [Drawing.Size]::new([int]$rect.Width, [int]$rect.Height)
@@ -52,7 +52,8 @@ function Save-FinalScreen($Name) {
     $graphics = [Drawing.Graphics]::FromImage($image)
     try {
         $graphics.CopyFromScreen([int]$rect.X, [int]$rect.Y, 0, 0, $size)
-        $image.Save((Join-Path $Evidence "final-$Name.png"), [Drawing.Imaging.ImageFormat]::Png)
+        $prefix = if ($Language) { "i18n-$Language" } else { 'final' }
+        $image.Save((Join-Path $Evidence "$prefix-$Name.png"), [Drawing.Imaging.ImageFormat]::Png)
     } finally {
         $graphics.Dispose()
         $image.Dispose()
@@ -129,6 +130,7 @@ $mock = $editor = $panel = $talk = $null
 try {
     $mockArgs = @('-u', ('"' + (Join-Path $PSScriptRoot 'windows-v5-mock.py') + '"'), ('"' + $wav + '"'), '--port', '8777')
     if ($Early) { $mockArgs += '--early' }
+    if ($Language) { $mockArgs += @('--locale', $Language) }
     if ($Qwen) {
         $mock = Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
             ('"' + (Join-Path $PSScriptRoot 'windows-qwen-mock.ps1') + '"')) -RedirectStandardOutput $log -RedirectStandardError $errLog -PassThru
@@ -148,7 +150,7 @@ try {
     $window = Wait-For 'native panel HWND' {
         $nameCondition = [Windows.Automation.PropertyCondition]::new($automation::NameProperty, 'openSkydive')
         $automation::RootElement.FindFirst([Windows.Automation.TreeScope]::Children, [Windows.Automation.AndCondition]::new($pidCondition, $nameCondition))
-    }
+    } 30
     $hwnd = [IntPtr]$window.Current.NativeWindowHandle
     $null = Wait-For 'panel visibly initialized' { [ShortcutWindow]::IsWindowVisible($hwnd) }
     $null = Wait-For 'panel setup or workspace' { (Named $window 'Set up later') -or (Named $window 'Settings') }
@@ -257,6 +259,30 @@ try {
         }
     }
     if ([ShortcutWindow]::ReadEditor($editorControl) -ne 'Disposable shortcut test document') { throw 'Wrong scratch document selected' }
+    if ($Language) {
+        $fixtures = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'i18n-fixtures.json') | ConvertFrom-Json
+        $fixture = $fixtures.$Language
+        Press 'Settings'
+        Pick 'Language' $fixture.choice
+        $null = Wait-For 'localized settings' { Named $window $fixture.settings }
+        Press $fixture.done
+        $null = Wait-For 'localized workspace' { Named $window $fixture.message }
+        Save-FinalScreen 'floating'
+        Mode $fixture.background
+        Fill $fixture.message $fixture.typed
+        Press $fixture.send
+        $null = Wait-For 'localized approval' { (Named $window $fixture.pending) -and (Named $window $fixture.approve) }
+        Save-FinalScreen 'approval'
+        if ([ShortcutWindow]::ReadEditor($editorControl) -ne 'Disposable shortcut test document') { throw 'Text applied before approval' }
+        Press $fixture.approve
+        $null = Wait-For 'localized typed request applied' { [ShortcutWindow]::ReadEditor($editorControl) -eq $fixture.typed_value }
+        $null = Wait-For 'localized completion' { Named $window $fixture.complete }
+        Mode $fixture.drive
+        & "$PSScriptRoot/windows-sendinput.ps1" Talk
+        $null = Wait-For 'localized PTT request applied' { [ShortcutWindow]::ReadEditor($editorControl) -eq $fixture.spoken_value }
+        Write-Host "i18n ${Language}: localized settings and approval; typed and mock-STT PTT writes verified in Notepad"
+        return
+    }
     if ($ComputerUse) {
         Fill 'Message' 'type Computer Use verified'
         Press 'Send message'

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { languages, localCommand, resolveLanguage } from "./locale.ts";
+import { messageKeys, translate, translateIntent } from "./messages.ts";
 import { auditEntry, decodeSettings, defaults, finishOnboarding, loadAudit, needsOnboarding, onboardingSteps, saveAudit, saveSettings } from "./workspace-state.ts";
 
 test("reads legacy settings and migrates them to version 1 without storing extra fields", () => {
@@ -7,10 +9,43 @@ test("reads legacy settings and migrates them to version 1 without storing extra
   const settings = decodeSettings(raw);
   assert.equal(settings.provider, "gemini_live");
   assert.equal(settings.endpoint, "wss://example.invalid");
+  assert.equal(settings.language, "system");
   assert.equal(Object.hasOwn(settings, "key"), false);
   saveSettings(settings, { getItem: () => raw, setItem: (_key, value) => { raw = value; } });
   assert.deepEqual(JSON.parse(raw), { version: 1, settings });
   assert.deepEqual(decodeSettings(raw), settings);
+});
+
+test("existing version-one settings inherit the OS language, and explicit overrides persist", () => {
+  const legacy = '{"version":1,"settings":{"provider":"open_ai","model":"fixture"}}';
+  assert.equal(decodeSettings(legacy).language, "system");
+  const settings = { ...decodeSettings(legacy), language: "ja" };
+  let saved;
+  saveSettings(settings, { getItem: () => legacy, setItem: (_key, value) => { saved = value; } });
+  assert.equal(decodeSettings(saved).language, "ja");
+  for (const [system, expected] of [["zh-Hans-CN", "zh-CN"], ["ja-JP", "ja"], ["ko-KR", "ko"], ["de-DE", "en"]]) {
+    assert.equal(resolveLanguage("system", system), expected);
+  }
+  assert.equal(resolveLanguage("en", "zh-CN"), "en");
+});
+
+test("all catalog entries are translated and retain their interpolation fields", () => {
+  const tokens = value => [...value.matchAll(/\{\w+\}/g)].map(match => match[0]).sort();
+  for (const key of messageKeys) {
+    for (const language of languages.slice(1)) {
+      const translated = translate(language, key);
+      assert.notEqual(translated, key, `${language}: ${key}`);
+      assert.deepEqual(tokens(translated), tokens(key), `${language}: ${key}`);
+    }
+  }
+  assert.equal(translateIntent("zh-CN", "Replace text in Text Editor."), "替换 Text Editor 中的文本。");
+  assert.equal(translateIntent("ja", "Already localized そのまま"), "Already localized そのまま");
+});
+
+test("stop and continue are exact commands in all four languages", () => {
+  for (const phrase of [" STOP ", "停止", "停止する", "중지"]) assert.equal(localCommand(phrase), "stop");
+  for (const phrase of ["continue", "继续", "続ける", "계속"]) assert.equal(localCommand(phrase), "continue");
+  assert.equal(localCommand("type stop"), undefined);
 });
 
 test("first-run setup is remembered separately from provider preferences", () => {

@@ -160,14 +160,18 @@ impl Live {
             }
             tool
         });
+        let instructions = format!(
+            "{INSTRUCTIONS}\nThe user's preferred spoken and written language is {}. Use it for replies and action intents.",
+            settings.language.name()
+        );
         let setup = if qwen {
-            json!({"type":"session.update","session":{"modalities":["text","audio"],"instructions":INSTRUCTIONS,
+            json!({"type":"session.update","session":{"modalities":["text","audio"],"instructions":instructions,
                 "input_audio_format":"pcm16","output_audio_format":"pcm16",
                 "turn_detection":{"type":"server_vad"},
                 "tools":tools}})
         } else if openai {
-            json!({"type":"session.update","session":{"type":"realtime","output_modalities":["audio"],"instructions":INSTRUCTIONS,
-                "audio":{"input":{"format":{"type":"audio/pcm","rate":24000},"turn_detection":{"type":"server_vad","create_response":true,"interrupt_response":true}},
+            json!({"type":"session.update","session":{"type":"realtime","output_modalities":["audio"],"instructions":instructions,
+                "audio":{"input":{"format":{"type":"audio/pcm","rate":24000},"transcription":{"model":"gpt-4o-mini-transcribe","language":settings.language.code()},"turn_detection":{"type":"server_vad","create_response":true,"interrupt_response":true}},
                          "output":{"format":{"type":"audio/pcm","rate":24000}}},
                 "tools":tools,"tool_choice":"auto"}})
         } else {
@@ -178,7 +182,7 @@ impl Live {
             };
             json!({"setup":{"model":model,"generationConfig":{"responseModalities":["AUDIO"]},
                 "realtimeInputConfig":{"automaticActivityDetection":{"disabled":false},"activityHandling":"START_OF_ACTIVITY_INTERRUPTS"},
-                "systemInstruction":{"parts":[{"text":INSTRUCTIONS}]},
+                "systemInstruction":{"parts":[{"text":instructions}]},
                 "tools":[{"functionDeclarations":tools}]}})
         };
         live.send(setup).await?;

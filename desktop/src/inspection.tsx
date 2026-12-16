@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { ScanLine, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "./i18n";
 import type { Rect } from "./protocol";
 
 type Inspection = {
@@ -11,6 +12,7 @@ type Inspection = {
 };
 
 export function InspectionDialog({ target, title, close }: { target: string; title: string; close: () => void }) {
+  const t = useTranslation();
   const dialog = useRef<HTMLDialogElement>(null);
   const [result, setResult] = useState<Inspection>();
   const [failure, setFailure] = useState("");
@@ -53,32 +55,32 @@ export function InspectionDialog({ target, title, close }: { target: string; tit
     <div className="settings-inner">
       <header className="settings-header">
         <div className="settings-icon"><ScanLine size={20} /></div>
-        <div className="grow"><h2 id="inspection-title">Inspect selected window</h2><p>{title}</p></div>
-        <button type="button" className="icon-button" aria-label="Close inspection" onClick={close}><X size={19} /></button>
+        <div className="grow"><h2 id="inspection-title">{t("Inspect selected window")}</h2><p>{title}</p></div>
+        <button type="button" className="icon-button" aria-label={t("Close inspection")} onClick={close}><X size={19} /></button>
       </header>
       <div className="settings-body">
         <section className="settings-section">
-          <p>Read locally. Screenshots and edit values are not included.</p>
-          <p role="status">{failure || (result ? `${result.elements.length} accessible elements · ${result.width} × ${result.height} px` : "Reading accessibility…")}</p>
+          <p>{t("Read locally. Screenshots and edit values are not included.")}</p>
+          <p role="status">{failure ? t(failure) : result ? t("{count} accessible elements · {width} × {height} px", { count: result.elements.length, width: result.width, height: result.height }) : t("Reading accessibility…")}</p>
           {result?.elements.length ? <ul className="grid gap-2">
             {result.elements.map(element => <li key={element.id}>
               <details>
-                <summary>{element.label || "(Unlabeled)"} · {element.role}</summary>
-                <p>ID: {element.id} · Parent: {element.parent ?? "None"}</p>
-                <p>Bounds: {element.rect.x}, {element.rect.y} · {element.rect.width} × {element.rect.height} px</p>
-                <p>{element.enabled ? "Enabled" : "Disabled"} · {element.editable ? "Editable" : "Not editable"}</p>
+                <summary>{element.label || t("(Unlabeled)")} · {t(element.role)}</summary>
+                <p>{t("ID: {id} · Parent: {parent}", { id: element.id, parent: element.parent ?? t("None") })}</p>
+                <p>{t("Bounds: {x}, {y} · {width} × {height} px", element.rect)}</p>
+                <p>{element.enabled ? t("Enabled") : t("Disabled")} · {element.editable ? t("Editable") : t("Not editable")}</p>
                 <div className="settings-actions">
-                  <button type="button" className="button secondary" onClick={() => void annotate(element.id, "circle")}>Circle control</button>
-                  <button type="button" className="button secondary" onClick={() => void annotate(element.id, "arrow")}>Point to control</button>
+                  <button type="button" className="button secondary" onClick={() => void annotate(element.id, "circle")}>{t("Circle control")}</button>
+                  <button type="button" className="button secondary" onClick={() => void annotate(element.id, "arrow")}>{t("Point to control")}</button>
                 </div>
               </details>
             </li>)}
           </ul> : null}
           <button type="button" className="button secondary" disabled={!result && !failure} onClick={() => setRefresh(value => value + 1)}>
-            Refresh inspection
+            {t("Refresh inspection")}
           </button>
-          <button type="button" className="button secondary" onClick={() => void clearAnnotation()}>Clear annotation</button>
-          <p role="status">{annotationStatus}</p>
+          <button type="button" className="button secondary" onClick={() => void clearAnnotation()}>{t("Clear annotation")}</button>
+          <p role="status">{t(annotationStatus)}</p>
         </section>
       </div>
     </div>

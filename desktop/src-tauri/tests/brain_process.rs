@@ -48,7 +48,7 @@ async fn live_replans_typed_task_after_mock_is_killed() {
             ws.send(Message::Text(command.to_string().into())).await.unwrap();
         });
         let client = BrainClient::spawn_from(env!("CARGO_BIN_EXE_openskydive-brain").as_ref(), Settings {
-            provider: Provider::OpenAiRealtime, endpoint, model: "mock".into(), share_image: false, show_image: false,
+            provider: Provider::OpenAiRealtime, endpoint, model: "mock".into(), share_image: false, show_image: false, language: Default::default(),
         }).await.unwrap();
         let (request, observation) = fixture();
         let candidate = client.next(&request, &observation, &[Receipt {
@@ -256,6 +256,7 @@ async fn live_mocks_receive_changed_frames_and_tools_use_the_drive_gate() {
                     model: "mock".into(),
                     share_image: true,
                     show_image: false,
+                    language: Default::default(),
                 },
             )
             .await
@@ -443,6 +444,7 @@ async fn audio_socket_returns_partial_final_and_spoken_media_from_mock_http() {
             model: "fixture".into(),
             share_image: false,
             show_image: false,
+            language: Default::default(),
         },
     )
     .await
@@ -531,6 +533,7 @@ async fn binary_screen_frames_reach_mock_provider_only_when_referenced() {
             model: "mock".into(),
             share_image: true,
             show_image: false,
+            language: Default::default(),
         },
     )
     .await
@@ -558,6 +561,7 @@ async fn companion_plans_successive_steps_over_the_versioned_socket() {
             model: String::new(),
             share_image: false,
             show_image: false,
+            language: Default::default(),
         },
     )
     .await

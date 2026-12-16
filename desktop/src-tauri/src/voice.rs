@@ -3,7 +3,7 @@ use cpal::{
     FromSample, Sample, SampleFormat, SizedSample,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
-use openskydive_desktop::{Settings, brain_link::BrainClient};
+use openskydive_desktop::{Language, Settings, brain_link::BrainClient};
 use skydive_protocol::media::AUDIO_RATE;
 use std::{
     collections::VecDeque,
@@ -197,6 +197,7 @@ pub async fn speak_reply(
     }
     let playback = speaker.playback.clone();
     let mut stop = signal.clone();
+    let language = settings.language;
     let requested = async {
         let pcm = if provider {
             Some(
@@ -213,7 +214,7 @@ pub async fn speak_reply(
             if *stop.borrow_and_update() {
                 return Ok(());
             }
-            play_reply(&text, pcm.as_deref(), || *stop.borrow())
+            play_reply(&text, pcm.as_deref(), language, || *stop.borrow())
         })
         .await?
     };
@@ -224,7 +225,12 @@ pub async fn speak_reply(
 }
 
 #[cfg(windows)]
-fn play_reply(text: &str, pcm: Option<&[u8]>, stopped: impl Fn() -> bool) -> Result<()> {
+fn play_reply(
+    text: &str,
+    pcm: Option<&[u8]>,
+    language: Language,
+    stopped: impl Fn() -> bool,
+) -> Result<()> {
     use windows::{
         Win32::{
             Media::{
@@ -274,6 +280,22 @@ fn play_reply(text: &str, pcm: Option<&[u8]>, stopped: impl Fn() -> bool) -> Res
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let _apartment = Apartment;
         let voice: ISpeechVoice = CoCreateInstance(&SpVoice, None, CLSCTX_INPROC_SERVER)?;
+        let language_ids: &[&str] = match language {
+            Language::English => &["409", "809", "c09", "1009"],
+            Language::Chinese => &["804", "1004"],
+            Language::Japanese => &["411"],
+            Language::Korean => &["412"],
+        };
+        for id in language_ids {
+            let filter = BSTR::from(format!("Language={id}"));
+            if let Ok(tokens) = voice.GetVoices(&filter, &BSTR::new()) {
+                if let Ok(token) = tokens.Item(0) {
+                    if voice.putref_Voice(&token).is_ok() {
+                        break;
+                    }
+                }
+            }
+        }
         voice.Speak(
             &BSTR::from(text),
             SpeechVoiceSpeakFlags(SVSFlagsAsync.0 | SVSFIsNotXML.0),
@@ -289,7 +311,7 @@ fn play_reply(text: &str, pcm: Option<&[u8]>, stopped: impl Fn() -> bool) -> Res
 }
 
 #[cfg(not(windows))]
-fn play_reply(_: &str, _: Option<&[u8]>, _: impl Fn() -> bool) -> Result<()> {
+fn play_reply(_: &str, _: Option<&[u8]>, _: Language, _: impl Fn() -> bool) -> Result<()> {
     bail!("Spoken replies are available on Windows")
 }
 

@@ -1,4 +1,5 @@
 import type { Mode, Proposal, Status, Update } from "./protocol";
+import type { LanguagePreference } from "./locale";
 
 export type Theme = "dark" | "light";
 export type TargetWindow = { id: string; title: string };
@@ -6,9 +7,10 @@ export type Provider = "demo" | "open_ai" | "open_ai_responses" | "anthropic" | 
 export type Settings = {
   provider: Provider; endpoint: string; model: string; share_image: boolean; show_image: boolean;
   spoken_reply: "off" | "local" | "provider";
+  language: LanguagePreference;
 };
 export const defaults: Settings = {
-  provider: "demo", endpoint: "", model: "", share_image: false, show_image: true, spoken_reply: "off",
+  provider: "demo", endpoint: "", model: "", share_image: false, show_image: true, spoken_reply: "off", language: "system",
 };
 export const providers = [
   ["demo", "Offline demo"], ["open_ai", "OpenAI-compatible"], ["open_ai_responses", "OpenAI Responses"], ["anthropic", "Anthropic"], ["gemini", "Gemini"],
@@ -125,6 +127,7 @@ export function decodeSettings(raw: string | null): Settings {
     share_image: candidate.share_image === true,
     show_image: typeof candidate.show_image === "boolean" ? candidate.show_image : defaults.show_image,
     spoken_reply: candidate.spoken_reply === "local" || candidate.spoken_reply === "provider" ? candidate.spoken_reply : "off",
+    language: candidate.language === "en" || candidate.language === "zh-CN" || candidate.language === "ja" || candidate.language === "ko" ? candidate.language : "system",
   };
 }
 

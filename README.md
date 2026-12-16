@@ -35,6 +35,12 @@ On Windows, launch `target/debug/openskydive-desktop.exe`. Keep
 Calculator or a scratch Notepad window. Try `compute 12+30` or
 `type and select hello`.
 
+The desktop interface supports English, Simplified Chinese, Japanese, and
+Korean. It follows the system language by default; choose another language in
+**Settings → Language**. This preference also guides supported speech and model
+providers. Windows local speech uses a matching installed voice when available,
+or the system's default voice otherwise.
+
 ```powershell
 cargo run -p openskydive -- windows
 cargo run -p openskydive -- inspect --window WINDOW_ID
