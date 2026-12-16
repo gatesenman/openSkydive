@@ -107,6 +107,9 @@ enum BrainEvent {
     },
     Spoken,
     Interrupted,
+    LiveNotice {
+        text: String,
+    },
     Error {
         message: String,
     },
@@ -129,6 +132,7 @@ pub struct BrainClient {
 #[derive(Clone)]
 pub enum LiveEvent {
     Audio(Vec<u8>),
+    Notice(String),
     Interrupted,
 }
 
@@ -152,6 +156,7 @@ enum LiveCommand {
 
 enum LiveIo {
     Audio(Vec<u8>),
+    Notice(String),
     Candidate(Result<Candidate>),
     Frame(Result<Option<Message>>),
 }
@@ -480,6 +485,9 @@ async fn drive_live(
                             let _ = events.send(LiveEvent::Interrupted);
                             bail!("Live interrupted by speech");
                         }
+                        BrainEvent::LiveNotice { text } => {
+                            let _ = events.send(LiveEvent::Notice(text));
+                        }
                         event => if let Some(response) = response.take() {
                             let _ = response.send(Ok(event));
                         } else if let BrainEvent::Error { message } = event {
@@ -664,12 +672,14 @@ async fn serve_session(
     planner: Option<&dyn Planner>,
 ) -> Result<()> {
     let (outgoing, mut media) = mpsc::channel(16);
+    let (notices, mut notice) = mpsc::channel(4);
     let (interrupt, mut interrupted) = watch::channel(false);
     let live = if bootstrap.settings.provider.is_live() {
         match Live::connect(
             &bootstrap.settings,
             outgoing,
             interrupt,
+            notices,
             bootstrap.listen_first,
         )
         .await
@@ -711,7 +721,7 @@ async fn serve_session(
                 continue;
             }
             LiveIo::Frame(incoming) => incoming?,
-            LiveIo::Candidate(_) => unreachable!(),
+            LiveIo::Candidate(_) | LiveIo::Notice(_) => unreachable!(),
         };
         let Some(message) = incoming else { break };
         let event: ClientEvent = match message {
@@ -857,11 +867,13 @@ async fn serve_session(
                     event = async {
                         tokio::select! {
                             Some(payload) = media.recv() => LiveIo::Audio(payload),
+                            Some(text) = notice.recv() => LiveIo::Notice(text),
                             candidate = &mut plan => LiveIo::Candidate(candidate),
                             frame = receive_message(&mut wire) => LiveIo::Frame(frame),
                         }
                     } => match event {
                         LiveIo::Audio(payload) => send_live_audio(&mut wire, &payload, &mut audio_out, clock).await?,
+                        LiveIo::Notice(text) => send(&mut wire, &BrainEvent::LiveNotice { text }).await?,
                         LiveIo::Candidate(candidate) => break candidate,
                         LiveIo::Frame(frame) => match frame? {
                             Some(Message::Binary(bytes)) => {
@@ -890,6 +902,9 @@ async fn serve_session(
         if *interrupted.borrow() {
             send(&mut wire, &BrainEvent::Interrupted).await?;
             return Ok(());
+        }
+        while let Ok(text) = notice.try_recv() {
+            send(&mut wire, &BrainEvent::LiveNotice { text }).await?;
         }
         let response = match candidate.and_then(|candidate| {
             let line = command::encode(&candidate.action).context("Cannot encode brain command")?;

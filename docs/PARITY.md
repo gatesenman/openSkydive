@@ -71,7 +71,7 @@ exposed in the macOS app or that the Rust reference clients have GUI parity.
 | Fake/demo provider | Aligned | `ff/providers/fake.py`, `ff/live/fake.py` → local Demo planner and separate loopback Live test mocks. |
 | Live OpenAI Realtime and Gemini Live adapters | Partial | `ff/live/{openai,gemini,agent}.py` → `native/{live,brain_link}.rs`: persistent per task, single `propose_action` tool, local gate; no continuous conversation across tasks. Both transport directions covered by mocks. |
 | Qwen Omni realtime (experimental upstream) | Partial | `ff/live/qwen.py`, `ff/live/resolve.py` → experimental DashScope WebSocket transport in `native/live.rs`: Qwen-specific JPEG event, 16 kHz input, PCM playback, and gated tool calls. Verified with a mock, not a real DashScope account. |
-| Live `find`, `check`, `say`, `task` | Partial | `ff/live/agent.py` → `native/live.rs` supplies read-only label lookup and enabled-state checks scoped to the current UIA snapshot. No visual fallback, semantic decision query, speech bubble tool, or regular-planner delegation. |
+| Live `find`, `check`, `say`, `task` | Partial | `ff/live/agent.py` → `native/live.rs` supplies read-only label lookup and enabled-state checks scoped to the current UIA snapshot. `say` sends a plain-text panel update; `task` reports current planning progress. No visual fallback, semantic decision query, task queue mutation, or regular-planner delegation. |
 | MCP stdio/HTTP and observe/run/status/tasks/act/decide/point/stop/set mode tools | Partial | `ff/mcp/`, `README.md` → `openskydive mcp --stdio --window ID` exposes only a read-only fixed-window accessibility observation. No HTTP, outbound MCP client, screenshots, or task and input tools. |
 | Dexter pointer lane | Partial | `ff/point/{dexter,gestures,wire}.py`, `ff/cli.py` → `crates/brain/src/pointer.rs` defines pluggable, snapshot-bound element inference. The CLI defaults to local exact accessibility-label matching and prints a Guide highlight. No Dexter transport, visual inference, gesture stream, or input. |
 
@@ -126,7 +126,7 @@ exposed in the macOS app or that the Rust reference clients have GUI parity.
 | `run` and common CLI flags | Partial | `ff/cli.py` → Windows CLI `run --window ID --text TEXT --provider demo --dry-run --quiet` previews a task against fresh accessibility data without input or image sharing. Other providers, desktop execution, capture settings, and voice/Live flags are not implemented here. Do not add approval bypasses. |
 | Headless Swift and Rust clients | Partial | `app/Sources/freefall-client/`, `clients/{core,windows,linux}/` → Rust CLI can enumerate actual Windows targets and preview an offline plan without the GUI. No independent brain connection, Linux native client, audio, or gated execution in the CLI. |
 | Six-clock JSONL / `replay` | Partial | `ff/{clock,telemetry}.py`, `ff/cli.py`, `Client/ClientSession.swift` → native timing stderr and Windows p50/p95 script stage measurements; no six-clock per-run JSONL or replay. |
-| `bench capture` and `bench live` | Partial | `ff/bench_live.py`, `ff/cli.py` → `bench capture` reports local selected-window capture p50/p95, change count and encoded bytes; Windows `scripts/windows-bench-live.ps1` summarizes mock startup and request-to-gated-proposal-plus-audio timings. No `bench live` CLI subcommand, real audio-to-action timing, or six-clock trace. |
+| `bench capture` and `bench live` | Partial | `ff/bench_live.py`, `ff/cli.py` → `bench capture` reports local selected-window capture p50/p95, change count and encoded bytes; `bench live` runs the Cargo loopback fixture and summarizes mock startup and request-to-gated-proposal-plus-audio timings. No real audio-to-action timing or six-clock trace. |
 | Python/Swift/Rust protocol and parser conformance | Partial | `protocol/README.md`, `tests/test_protocol_spec.py`, Swift tests and `clients/core/tests/` → Rust schema + TS generation, protocol round-trip and spawned child mocks; no cross-implementation Freefall wire test (not wire-compatible). |
 | Engine, policy, voice, latency and UI fixtures | Partial | `tests/`, `app/Tests/`, `app/Sources/FixtureApp/`, `clients/scripts/fake_brain.py` → Rust tests, HTTP/WS mocks, Calculator/Notepad UIA and SendInput/WAV E2E; real cloud/mobile/macOS voice and sustained multimedia stress not established. |
 | Native macOS 14+, Windows and Linux | Partial | `README.md`, `clients/README.md`: macOS flagship, experimental Windows/Linux clients vary by feature → Windows implementation, cross-platform Rust/Tauri structure without equivalent macOS AX/ScreenCaptureKit or Linux AT-SPI execution. |
@@ -152,7 +152,7 @@ The following gaps remain separate implementation work:
   configuration. A real account, a one-tool model turn and exclusion of tools
   in a deployment with configured servers are still unverified.
 - **Live tools, MCP, and pointer lane:** the Live lookups use UIA observations
-  only; speech and planner delegation are separate contracts still to add.
+  only, and the task tool is read-only; planner delegation remains separate.
   MCP stdio inspection does not grant any action capability. The local pointer
   lane produces Guide highlights from accessibility labels. Dexter-style
   visual inference still needs an explicitly scoped, masked frame source and

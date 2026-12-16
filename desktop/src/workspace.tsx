@@ -28,6 +28,7 @@ export function Workspace() {
   const [busy, setBusy] = useState(false);
   const [liveMic, setLiveMic] = useState(false);
   const [notice, setNotice] = useState("");
+  const [liveNotice, setLiveNotice] = useState("");
   const textarea = useRef<HTMLTextAreaElement>(null);
   const chat = useRef<HTMLDivElement>(null);
   const current = useRef<{ id: string; revision: number } | undefined>(undefined);
@@ -56,11 +57,13 @@ export function Workspace() {
       revision.current++;
       setActive(undefined);
       setBusy(false);
+      setLiveNotice("");
       perception.stop();
       if (run) edit(run.id, turn => finishTurn(turn, "stopped", statusMessage.stopped));
     });
     const liveErrors = listen<string>("live-audio-error", event => setNotice(event.payload));
-    return () => { void subscription.then(unlisten => unlisten()); void liveErrors.then(unlisten => unlisten()); };
+    const liveNotices = listen<string>("live-notice", event => setLiveNotice(event.payload));
+    return () => { void subscription.then(unlisten => unlisten()); void liveErrors.then(unlisten => unlisten()); void liveNotices.then(unlisten => unlisten()); };
   }, []);
   useEffect(() => { saveSettings(settings); }, [settings]);
   useEffect(() => { localStorage.setItem("openSkydive.theme", theme); }, [theme]);
@@ -110,6 +113,7 @@ export function Workspace() {
     current.current = run;
     setDraft("");
     setNotice("");
+    setLiveNotice("");
     setTurns(turns => [
       ...turns.map(turn => turn.id === previous
         ? finishTurn(turn, "stopped", "Redirected. Completed actions were not undone.")
@@ -193,6 +197,7 @@ export function Workspace() {
         </main>
         <footer className="composer-wrap">
           {notice && <p className="notice" role="status"><CircleAlert size={13} /> {notice}</p>}
+          {liveNotice && <p className="notice" role="status">Live assistant: {liveNotice}</p>}
           <form className="composer" onSubmit={event => { event.preventDefault(); send(); }}>
             <textarea ref={textarea} aria-label="Message" rows={2} placeholder={locked ? "Change direction…" : "Ask me to do something…"} maxLength={2000} value={draft}
               onChange={event => setDraft(event.target.value)} onKeyDown={event => {

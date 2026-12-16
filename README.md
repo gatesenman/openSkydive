@@ -40,12 +40,16 @@ cargo run -p openskydive -- windows
 cargo run -p openskydive -- inspect --window WINDOW_ID
 cargo run -p openskydive -- run --window WINDOW_ID --text "Inspect this window" --dry-run
 cargo run -p openskydive -- bench capture --window WINDOW_ID --samples 30
+cargo run -p openskydive -- bench live --samples 5
 ```
 
 Use the window ID from `windows`. `inspect` prints local accessibility
 metadata and bounds without images or edit values. `run` uses the offline
 planner and never sends OS input. The capture benchmark reports local timings
 and frame counts as JSON, not screenshots.
+`bench live` runs the loopback fixture from a source checkout with Cargo and
+a built frontend. It reports mock transport, media and gated-proposal timing,
+not real-provider or physical microphone latency.
 
 ## Architecture and modes
 

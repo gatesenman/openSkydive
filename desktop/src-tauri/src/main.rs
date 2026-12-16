@@ -379,6 +379,14 @@ fn start_live_audio(
                 biased;
                 event = events.recv() => match event {
                     Ok(LiveEvent::Audio(chunk)) => { let _ = pcm.try_send(chunk); }
+                    Ok(LiveEvent::Notice(text)) => {
+                        let state = app.state::<Session>();
+                        let current = state.0.lock().unwrap();
+                        if task.upgrade().is_some_and(|task| !task.stopped.load(Ordering::SeqCst)
+                            && current.as_ref().is_some_and(|active| Arc::ptr_eq(active, &task))) {
+                            let _ = app.emit_to("main", "live-notice", text);
+                        }
+                    }
                     Ok(LiveEvent::Interrupted) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         if let Some(task) = task.upgrade() {
                             task.cancel();

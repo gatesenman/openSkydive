@@ -3,6 +3,7 @@ use skydive_brain::{DecisionBackend, Demo, plan};
 use skydive_platform::{Inspection, Native, Platform};
 use skydive_protocol::{Element, Mode, Observation, Rect, Request};
 
+mod bench_live;
 mod mcp;
 
 #[tokio::main]
@@ -97,6 +98,9 @@ async fn main() -> Result<()> {
         Some("bench") if args.get(1).is_some_and(|arg| arg == "capture") => {
             bench_capture(&Native, &args[2..])
         }
+        Some("bench") if args.get(1).is_some_and(|arg| arg == "live") => {
+            bench_live::run(&args[2..])
+        }
         Some("decide") if args.len() == 5 && args[1] == "--backend" && args[3] == "--text" => {
             let (backend, env) = match args[2].as_str() {
                 "openai" => (DecisionBackend::OpenAi, "OPENAI_API_KEY"),
@@ -118,7 +122,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         _ => bail!(
-            "Usage: openskydive doctor | demo [request] | windows | inspect --window ID | run --window ID --text TEXT [--dry-run] [--quiet] | bench capture --window ID [--samples N] | decide --backend openai|jev --text TEXT | mcp --stdio --window ID | point --window ID --label LABEL"
+            "Usage: openskydive doctor | demo [request] | windows | inspect --window ID | run --window ID --text TEXT [--dry-run] [--quiet] | bench capture --window ID [--samples N] | bench live [--samples N] | decide --backend openai|jev --text TEXT | mcp --stdio --window ID | point --window ID --label LABEL"
         ),
     }
 }
