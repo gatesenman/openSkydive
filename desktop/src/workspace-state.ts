@@ -52,12 +52,45 @@ export type Turn = {
   result?: { status: Status | "error"; text: string };
 };
 
+const settingsKey = "openSkydive.settings";
+const settingsVersion = 1;
+
+function storedObject(raw: string | null): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw ?? "{}");
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function decodeSettings(raw: string | null): Settings {
+  const stored = storedObject(raw);
+  const fields = stored.version === settingsVersion ? stored.settings : stored.version === undefined ? stored : null;
+  if (!fields || typeof fields !== "object" || Array.isArray(fields)) return { ...defaults };
+  const candidate = fields as Partial<Settings>;
+  return {
+    provider: providers.find(([provider]) => provider === candidate.provider)?.[0] ?? defaults.provider,
+    endpoint: typeof candidate.endpoint === "string" ? candidate.endpoint : defaults.endpoint,
+    model: typeof candidate.model === "string" ? candidate.model : defaults.model,
+    share_image: candidate.share_image === true,
+    show_image: typeof candidate.show_image === "boolean" ? candidate.show_image : defaults.show_image,
+    spoken_reply: candidate.spoken_reply === "local" || candidate.spoken_reply === "provider" ? candidate.spoken_reply : "off",
+  };
+}
+
 export function loadSettings(): Settings {
   try {
-    return { ...defaults, ...JSON.parse(localStorage.getItem("openSkydive.settings") ?? "{}") };
+    return decodeSettings(localStorage.getItem(settingsKey));
   } catch {
-    return defaults;
+    return { ...defaults };
   }
+}
+
+export function saveSettings(settings: Settings, storage: Pick<Storage, "getItem" | "setItem"> = localStorage) {
+  const { version } = storedObject(storage.getItem(settingsKey));
+  if (version !== undefined && version !== settingsVersion) return;
+  storage.setItem(settingsKey, JSON.stringify({ version: settingsVersion, settings }));
 }
 
 export function modelLabel(settings: Settings) {

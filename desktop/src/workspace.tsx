@@ -9,7 +9,7 @@ import { usePerception } from "./perception";
 import type { Mode } from "./protocol";
 import { SettingsDialog } from "./settings";
 import { useVoice } from "./voice";
-import { defaults, finishTurn, isLive, loadSettings, modelLabel, modes, providers, receiveUpdate, runsAutomatically, statusMessage } from "./workspace-state";
+import { defaults, finishTurn, isLive, loadSettings, modelLabel, modes, providers, receiveUpdate, runsAutomatically, saveSettings, statusMessage } from "./workspace-state";
 import type { PanelUpdate, Provider, TargetWindow, Theme, Turn } from "./workspace-state";
 
 const avatar = new URL("../icon.svg", import.meta.url).href;
@@ -62,7 +62,7 @@ export function Workspace() {
     const liveErrors = listen<string>("live-audio-error", event => setNotice(event.payload));
     return () => { void subscription.then(unlisten => unlisten()); void liveErrors.then(unlisten => unlisten()); };
   }, []);
-  useEffect(() => { localStorage.setItem("openSkydive.settings", JSON.stringify(settings)); }, [settings]);
+  useEffect(() => { saveSettings(settings); }, [settings]);
   useEffect(() => { localStorage.setItem("openSkydive.theme", theme); }, [theme]);
   useEffect(() => { if (chat.current) chat.current.scrollTop = chat.current.scrollHeight; }, [turns, busy, floating.collapsed]);
 
