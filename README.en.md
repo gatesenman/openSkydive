@@ -5,10 +5,29 @@
 **Control your computer by voice in real time.** Choose a window and click the
 mic to start a Live conversation, or hold `Ctrl+Space` on Windows to give a
 push-to-talk command. The panel shows the transcript and action progress,
-and sensitive actions still require your approval. Inspired by Freefall;
-this is an independent Rust/Tauri implementation.
+and sensitive actions still require your approval.
 
-<img src="docs/screenshots/voice.png" alt="Voice control in Notepad with the microphone, transcript, and action receipt" width="330">
+## Features at a glance
+
+Speak to control the selected window. Follow the transcript, check progress,
+and approve sensitive actions from the floating panel.
+
+<img src="docs/screenshots/voice.png" alt="Microphone, voice transcript, and action receipt" width="330">
+
+**Real-time voice control:** Give a spoken instruction and watch the transcript and action progress.
+
+| Floating assistant | Approval countdown | First-run setup |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/floating.png" alt="Floating assistant panel" width="230"> | <img src="docs/screenshots/approval.png" alt="Action approval and countdown" width="230"> | <img src="docs/screenshots/onboarding.png" alt="First-run setup wizard" width="230"> |
+| Follow the conversation and task progress in one panel. | See the target, requested action, and time left before you approve. | Choose a voice or model setup path and configure permissions. |
+| **Settings and language** | **Action history and replay** | **Latency panel** |
+| <img src="docs/screenshots/settings.png" alt="Language and permissions settings" width="230"> | <img src="docs/screenshots/history.png" alt="Local action receipts and replay button" width="230"> | <img src="docs/screenshots/latency.png" alt="Local latency panel" width="230"> |
+| Configure model providers, permissions, and the interface language. | Review local receipts and replay the highlight without repeating the action. | See timings such as speech-to-action and action-to-next-frame. |
+| **Safety policy** | **Window inspector** | **Mini mode** |
+| <img src="docs/screenshots/policy.png" alt="Safety rules for apps and actions" width="230"> | <img src="docs/screenshots/inspector.png" alt="Accessible controls in the selected window" width="230"> | <img src="docs/screenshots/mini.png" alt="Mini desktop assistant" width="230"> |
+| Choose when to ask, allow, or deny by app and action type. | Inspect accessible controls and highlight them in the selected window. | Keep the microphone and input level visible in a compact panel. |
+
+**Interface languages:** Switch between [English](docs/screenshots/floating.png), [简体中文](docs/screenshots/i18n-zh-CN.png), [日本語](docs/screenshots/i18n-ja.png), and [한국어](docs/screenshots/i18n-ko.png) in Settings.
 
 See [the design](docs/DESIGN.md) for the product and trust boundaries.
 
@@ -17,15 +36,13 @@ See [the design](docs/DESIGN.md) for the product and trust boundaries.
 Install stable Rust, Node.js 22 or later, CMake, and libclang. Set `LIBCLANG_PATH`
 to the library directory if the build cannot find libclang. On Windows, install the Visual
 Studio C++ Build Tools, Windows SDK, and WebView2. On macOS and Linux, see the
-[Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Native window
-observation and Drive currently work only on Windows.
+[Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
 
 Download the package for your platform from [Releases](https://github.com/gatesenman/openSkydive/releases):
 Windows NSIS (`.exe`) or MSI, macOS DMG, or Linux DEB or AppImage, once
 published. The DMG requires macOS 10.15 or later. Tagged builds produce unsigned
 installers in a draft for review.
-macOS and Linux bundles do not imply native observation support. See the
-[screenshot gallery](README.md#截图演示) and [v0.1.1 release notes](docs/RELEASE_NOTES_v0.1.1.md).
+See the [v0.1.2 release notes](docs/RELEASE_NOTES_v0.1.2.md).
 
 ```sh
 cargo run -p openskydive -- doctor
@@ -93,6 +110,19 @@ not proof that an arbitrary action had its intended effect.
 - **Capture scope:** sharing is opt-in and limited to the selected window.
   Whole-display capture, private-window masking, and all-windows app sharing
   are not supported.
+
+## Platform support
+
+| Feature | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| Floating window | Included | Included | Included |
+| Voice / offline voice control | Live providers and local Whisper (model download required) | Desktop voice control unavailable | Desktop voice control unavailable |
+| Native window read/write and desktop control | Selected window | Not supported | Not supported |
+| Global shortcuts | Supported | Not supported | Not supported |
+| Installer formats | NSIS `.exe`, `.msi` | `.dmg` (10.15 or later) | `.deb`, `.AppImage` |
+
+Voice control requires a selected target window. The macOS and Linux bundles
+include the floating panel but cannot select native target windows yet.
 
 ## Providers and voice
 

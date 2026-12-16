@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.2
+
+- Added offline voice transcription with multilingual Whisper Base for English, Simplified Chinese, Japanese, and Korean, with partial transcripts during speech.
+- Added an Offline voice step to Ollama onboarding. Download the 148 MB model with progress and cancellation; the app verifies its SHA-256 before installing it.
+- Added offline system speech replies using Windows SAPI, macOS `say`, or Linux eSpeak NG, with playback interruption when speech is detected during listening.
+- Set the macOS installer deployment target to 10.15 for Whisper's native dependencies.
+
+See the [bilingual release notes](docs/RELEASE_NOTES_v0.1.2.md) for installation details and known limitations.
+
 ## 0.1.1
 
 - Added guided key-free local model setup. On Windows, install and start Ollama, then download a recommended Qwen vision model with progress, cancellation, and recovery actions.

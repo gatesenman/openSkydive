@@ -6,25 +6,30 @@
 
 **实时语音控制电脑。** 选中一个窗口，点麦克风开始 Live 对话，或按住 Windows 的 `Ctrl+Space` 说出指令。悬浮窗显示听到的内容和正在执行的步骤；关键操作仍由你批准。
 
-[English](README.en.md) · [下载安装](https://github.com/gatesenman/openSkydive/releases) · [更新日志](CHANGELOG.md) · [v0.1.1 发布说明](docs/RELEASE_NOTES_v0.1.1.md)
+[English](README.en.md) · [下载安装](https://github.com/gatesenman/openSkydive/releases) · [更新日志](CHANGELOG.md) · [v0.1.2 发布说明](docs/RELEASE_NOTES_v0.1.2.md)
 
-openSkydive 受 [Freefall](docs/PARITY.md) 启发，是独立的 Rust/Tauri 开源实现。窗口读写和原生快捷键目前只支持 Windows；macOS 和 Linux 的安装包不代表有同等桌面控制能力。
+<a name="截图演示"></a>
 
-## 截图演示
+## 功能说明
 
-以下是 Windows 实机界面。演示使用测试记事本和本地模拟服务，不需要真实 API 密钥。
+用语音操控所选窗口，在同一个悬浮界面查看转写、跟进操作并确认关键步骤。
 
-<img src="docs/screenshots/voice.png" alt="语音控制记事本：麦克风、转写和操作记录" width="330">
+<img src="docs/screenshots/voice.png" alt="麦克风、语音转写和操作记录" width="330">
+
+**实时语音控制：** 说出指令，查看语音转写和当前窗口的操作进度。
 
 | 悬浮助手 | 审批与倒计时 | 首次引导 |
 | :---: | :---: | :---: |
 | <img src="docs/screenshots/floating.png" alt="悬浮聊天窗口" width="230"> | <img src="docs/screenshots/approval.png" alt="操作审批与有效期倒计时" width="230"> | <img src="docs/screenshots/onboarding.png" alt="首次设置与权限引导" width="230"> |
+| 在一个窗口里查看对话和任务进度。 | 批准前查看目标、操作内容和剩余时间。 | 按步骤选择语音或模型，并设置权限。 |
 | **设置与语言** | **操作历史（只高亮回放）** | **延迟面板** |
 | <img src="docs/screenshots/settings.png" alt="语言切换和权限设置" width="230"> | <img src="docs/screenshots/history.png" alt="本地操作回执和回放按钮" width="230"> | <img src="docs/screenshots/latency.png" alt="本地延迟面板" width="230"> |
+| 配置模型服务商、权限和界面语言。 | 查阅本地操作回执；回放只高亮，不重复执行。 | 查看语音到操作、操作到下一帧等耗时。 |
 | **安全策略** | **窗口检查器** | **迷你模式** |
 | <img src="docs/screenshots/policy.png" alt="按应用和操作配置的安全规则" width="230"> | <img src="docs/screenshots/inspector.png" alt="当前窗口的可访问控件列表" width="230"> | <img src="docs/screenshots/mini.png" alt="桌面迷你助手" width="230"> |
+| 按应用和操作类型配置询问、允许或拒绝。 | 查看所选窗口的可访问控件，并高亮定位。 | 将助手收成小窗口，保留麦克风和音量反馈。 |
 
-多语言界面：[简体中文](docs/screenshots/i18n-zh-CN.png) · [English](docs/screenshots/floating.png) · [日本語](docs/screenshots/i18n-ja.png) · [한국어](docs/screenshots/i18n-ko.png)
+**多语言界面：** 设置中可切换 [简体中文](docs/screenshots/i18n-zh-CN.png)、[English](docs/screenshots/floating.png)、[日本語](docs/screenshots/i18n-ja.png) 和 [한국어](docs/screenshots/i18n-ko.png)。
 
 ## 安装与上手
 
@@ -69,6 +74,18 @@ Windows 下启动 `target/debug/openskydive-desktop.exe`，保留同目录的 `o
 
 可以按应用和操作类型设置始终询问、自动或禁止；规则不会绕过原生审批。历史记录保存在本地，回放只高亮目标，不会重新执行。支持从新观察继续被中断的非 Live 任务。
 
+## 平台支持
+
+| 功能 | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| 悬浮窗 | 提供 | 提供 | 提供 |
+| 语音 / 离线语音控制 | 支持 Live 服务商和本地 Whisper（需下载模型） | 桌面语音控制暂不可用 | 桌面语音控制暂不可用 |
+| 原生窗口读写与桌面操作 | 支持选定窗口 | 暂不支持 | 暂不支持 |
+| 全局快捷键 | 支持 | 暂不支持 | 暂不支持 |
+| 安装包格式 | NSIS `.exe`、`.msi` | `.dmg`（10.15 或更新版本） | `.deb`、`.AppImage` |
+
+语音控制需要先选定目标窗口。macOS 和 Linux 的安装包包含悬浮界面，但目前无法选择原生目标窗口。
+
 ## 模型、语音与快捷键
 
 在设置中选择提供商，应用会填入推荐模型。按需保存 API 密钥后，可搜索服务商返回的模型列表，或手动输入模型名称。只有自定义接口和部分高级连接选项需要填写地址。密钥保存在操作系统钥匙串中。
@@ -107,8 +124,6 @@ flowchart LR
 - Windows 自动化与四语种文字、模拟语音链路已测试。不能据此推断真实云服务、硬件麦克风或所有平台已经验证。
 - Live 不支持任务委派；断线后只对支持的文字任务重新规划，不恢复完整语音会话。MCP 目前是本地只读检查，不支持出站工具执行。
 - 本地延迟面板不包含 Live 全链路数据。不要把回环模拟基准当作真实响应速度。
-
-完整差异见 [Freefall 功能与机制对照](docs/PARITY.md)。
 
 ## 参与开发
 
