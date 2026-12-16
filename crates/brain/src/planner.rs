@@ -147,6 +147,7 @@ impl Planner for Demo {
 #[derive(Clone, Copy)]
 pub enum Vendor {
     OpenAi,
+    OpenAiResponses,
     Anthropic,
     Gemini,
 }
@@ -174,7 +175,7 @@ impl HttpPlanner {
     pub fn new(vendor: Vendor, base: &str, model: String, secret: Option<&str>) -> Result<Self> {
         let endpoint = if base.trim().is_empty() {
             match vendor {
-                Vendor::OpenAi => "https://api.openai.com/v1/",
+                Vendor::OpenAi | Vendor::OpenAiResponses => "https://api.openai.com/v1/",
                 Vendor::Anthropic => "https://api.anthropic.com/v1/",
                 Vendor::Gemini => "https://generativelanguage.googleapis.com/v1beta/",
             }
@@ -217,6 +218,9 @@ impl HttpPlanner {
                 Vendor::OpenAi => {
                     path.extend(["chat", "completions"]);
                 }
+                Vendor::OpenAiResponses => {
+                    path.push("responses");
+                }
                 Vendor::Anthropic => {
                     path.push("messages");
                 }
@@ -235,7 +239,7 @@ impl HttpPlanner {
         let key = secret
             .filter(|v| !v.is_empty())
             .map(|v| {
-                let value = if matches!(vendor, Vendor::OpenAi) {
+                let value = if matches!(vendor, Vendor::OpenAi | Vendor::OpenAiResponses) {
                     format!("Bearer {v}")
                 } else {
                     v.to_owned()
@@ -247,7 +251,8 @@ impl HttpPlanner {
             })
             .transpose()?;
         ensure!(
-            key.is_some() || (loopback && matches!(vendor, Vendor::OpenAi)),
+            key.is_some()
+                || (loopback && matches!(vendor, Vendor::OpenAi | Vendor::OpenAiResponses)),
             "This provider needs an API key"
         );
         let client = Client::builder()
@@ -286,6 +291,15 @@ impl HttpPlanner {
             "width":observation.width,"height":observation.height,"untrusted_elements":elements})
             .to_string();
         match self.vendor {
+            Vendor::OpenAiResponses => {
+                let mut parts = vec![json!({"type":"input_text","text":content})];
+                if let Some(jpeg) = &observation.jpeg {
+                    parts.push(json!({"type":"input_image","image_url":format!("data:image/jpeg;base64,{jpeg}")}));
+                }
+                json!({"model":self.model,"instructions":SYSTEM,"stream":true,"store":false,
+                    "max_output_tokens":1024,"text":{"format":{"type":"json_object"}},
+                    "input":[{"role":"user","content":parts}]})
+            }
             Vendor::OpenAi => {
                 if self.key.is_none() {
                     let content = match &observation.jpeg {
@@ -355,7 +369,7 @@ impl Planner for HttpPlanner {
         }
         if let Some(key) = &self.key {
             let name = match self.vendor {
-                Vendor::OpenAi => "authorization",
+                Vendor::OpenAi | Vendor::OpenAiResponses => "authorization",
                 Vendor::Anthropic => "x-api-key",
                 Vendor::Gemini => "x-goog-api-key",
             };
@@ -388,6 +402,7 @@ struct StreamDecoder {
     text: String,
     action: Option<Candidate>,
     bytes: usize,
+    completed: bool,
 }
 
 impl StreamDecoder {
@@ -398,6 +413,7 @@ impl StreamDecoder {
             text: String::new(),
             action: None,
             bytes: 0,
+            completed: false,
         }
     }
 
@@ -434,6 +450,14 @@ impl StreamDecoder {
         );
         let mut fragments = Vec::new();
         match self.vendor {
+            Vendor::OpenAiResponses => match event["type"].as_str() {
+                Some("response.output_text.delta") => fragments.extend(event["delta"].as_str()),
+                Some("response.completed") => self.completed = true,
+                Some("response.failed" | "response.incomplete" | "error") => {
+                    bail!("Responses stream did not complete successfully")
+                }
+                _ => {}
+            },
             Vendor::OpenAi => fragments.extend(
                 event
                     .pointer("/choices/0/delta/content")
@@ -486,6 +510,10 @@ impl StreamDecoder {
     fn finish_candidate(mut self) -> Result<Candidate> {
         let last = std::mem::take(&mut self.pending);
         self.line(&last)?;
+        ensure!(
+            !matches!(self.vendor, Vendor::OpenAiResponses) || self.completed,
+            "Responses stream ended before completion"
+        );
         let last = std::mem::take(&mut self.text);
         self.record(&last)?;
         match self.action {
@@ -509,6 +537,7 @@ mod tests {
             for fragment in [&ACTION[..15], &ACTION[15..], "\n"] {
                 let data = match vendor {
                     Vendor::OpenAi => json!({"choices":[{"delta":{"content":fragment}}]}),
+                    Vendor::OpenAiResponses => unreachable!(),
                     Vendor::Anthropic => json!({"delta":{"text":fragment}}),
                     Vendor::Gemini => {
                         json!({"candidates":[{"content":{"parts":[{"text":fragment}]}}]})
@@ -521,6 +550,16 @@ mod tests {
             }
             assert!(matches!(parser.finish(), Ok(Action::Highlight { .. })));
         }
+    }
+
+    #[test]
+    fn responses_rejects_incomplete_stream_even_with_valid_action() {
+        let mut parser = StreamDecoder::new(Vendor::OpenAiResponses);
+        let event = json!({"type":"response.output_text.delta","delta":ACTION});
+        parser
+            .push(format!("data: {event}\n\n").as_bytes())
+            .unwrap();
+        assert!(parser.finish().is_err());
     }
 
     #[test]
@@ -550,6 +589,11 @@ mod tests {
             (
                 Vendor::OpenAi,
                 "/mock/chat/completions",
+                "authorization: bearer mock-key",
+            ),
+            (
+                Vendor::OpenAiResponses,
+                "/mock/responses",
                 "authorization: bearer mock-key",
             ),
             (Vendor::Anthropic, "/mock/messages", "x-api-key: mock-key"),
@@ -594,6 +638,20 @@ mod tests {
                 reader.read_exact(&mut body).unwrap();
                 let body: Value = serde_json::from_slice(&body).unwrap();
                 let content = match vendor {
+                    Vendor::OpenAiResponses => {
+                        assert_eq!(body["model"], "mock-model");
+                        assert_eq!(body["stream"], true);
+                        assert_eq!(body["store"], false);
+                        assert_eq!(body["instructions"], SYSTEM);
+                        assert_eq!(body["text"]["format"]["type"], "json_object");
+                        assert_eq!(
+                            body["input"][0]["content"][1],
+                            json!({
+                                "type":"input_image","image_url":"data:image/jpeg;base64,AA=="
+                            })
+                        );
+                        &body["input"][0]["content"][0]["text"]
+                    }
                     Vendor::OpenAi => {
                         assert_eq!(body["model"], "mock-model");
                         assert_eq!(body["stream"], true);
@@ -656,6 +714,9 @@ mod tests {
                 for fragment in [&structured[..21], &structured[21..], "\n"] {
                     let event = match vendor {
                         Vendor::OpenAi => json!({"choices":[{"delta":{"content":fragment}}]}),
+                        Vendor::OpenAiResponses => {
+                            json!({"type":"response.output_text.delta","delta":fragment})
+                        }
                         Vendor::Anthropic => json!({"delta":{"text":fragment}}),
                         Vendor::Gemini => {
                             json!({"candidates":[{"content":{"parts":[{"text":fragment}]}}]})
@@ -667,6 +728,10 @@ mod tests {
                         socket.write_all(bytes).unwrap();
                         socket.write_all(b"\r\n").unwrap();
                     }
+                }
+                if matches!(vendor, Vendor::OpenAiResponses) {
+                    let record = "data: {\"type\":\"response.completed\"}\r\n\r\n";
+                    write!(socket, "{:x}\r\n{record}\r\n", record.len()).unwrap();
                 }
                 socket.write_all(b"0\r\n\r\n").unwrap();
             });

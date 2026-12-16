@@ -27,26 +27,36 @@ class Mock(BaseHTTPRequestHandler):
             self.log_message("Mock STT: %d PCM samples", count)
             content = {"text": "type WAV verified" if self.server.early or count >= 40000 else "type WAV"}
             self.reply(json.dumps(content), "application/json")
-        elif self.path == "/v1/chat/completions":
+        elif self.path in ("/v1/chat/completions", "/v1/responses"):
             request = json.loads(body)
-            if request["messages"][0]["content"].startswith("Classify this unfinished speech transcript"):
+            responses = self.path == "/v1/responses"
+            if responses:
+                assert request["stream"] and not request["store"]
+                prompt = json.loads(request["input"][0]["content"][0]["text"])
+            elif request["messages"][0]["content"].startswith("Classify this unfinished speech transcript"):
                 assert self.server.early
                 assert request["messages"][1]["content"] == "type WAV verified"
                 self.log_message("Mock early decision: complete")
                 decision = json.dumps({"for_me": True, "request_complete": True})
                 self.reply(json.dumps({"choices": [{"message": {"content": decision}}]}), "application/json")
                 return
-            prompt = json.loads(request["messages"][1]["content"])
-            assert prompt["request"] in ("type WAV verified", "type stopped fixture")
+            else:
+                prompt = json.loads(request["messages"][1]["content"])
+            assert prompt["request"] in ("type WAV verified", "type stopped fixture", "type Responses verified")
             if not prompt["previous_steps"]:
                 edit = next(e for e in prompt["untrusted_elements"] if e["editable"])
                 text = prompt["request"].removeprefix("type ")
                 action = {"kind": "type_text", "element": edit["id"], "text": text, "intent": "Write " + text}
             else:
                 action = {"kind": "done", "intent": "Mock verified voice action"}
-            self.log_message("Mock planner: %s", action["kind"])
-            event = {"choices": [{"delta": {"content": json.dumps(action) + "\n"}}]}
-            self.reply("data: " + json.dumps(event) + "\n\n", "text/event-stream")
+            if responses:
+                self.log_message("Mock Responses planner: %s", action["kind"])
+                events = [{"type": "response.output_text.delta", "delta": json.dumps(action) + "\n"},
+                          {"type": "response.completed"}]
+            else:
+                self.log_message("Mock planner: %s", action["kind"])
+                events = [{"choices": [{"delta": {"content": json.dumps(action) + "\n"}}]}]
+            self.reply("".join("data: " + json.dumps(event) + "\n\n" for event in events), "text/event-stream")
         else:
             self.send_error(404)
 

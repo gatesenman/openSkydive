@@ -11,6 +11,7 @@ use skydive_brain::{Demo, HttpPlanner, Planner, Vendor};
 pub enum Provider {
     Demo,
     OpenAi,
+    OpenAiResponses,
     Anthropic,
     Gemini,
     OpenAiRealtime,
@@ -38,6 +39,7 @@ impl Settings {
         let vendor = match self.provider {
             Provider::Demo => anyhow::bail!("Demo does not use a key"),
             Provider::OpenAi => "openai",
+            Provider::OpenAiResponses => "openai-responses",
             Provider::Anthropic => "anthropic",
             Provider::Gemini => "gemini",
             Provider::OpenAiRealtime => "openai-realtime",
@@ -53,6 +55,7 @@ impl Settings {
         let vendor = match self.provider {
             Provider::Demo => return Ok(Box::new(Demo)),
             Provider::OpenAi => Vendor::OpenAi,
+            Provider::OpenAiResponses => Vendor::OpenAiResponses,
             Provider::Anthropic => Vendor::Anthropic,
             Provider::Gemini => Vendor::Gemini,
             _ => anyhow::bail!("Live providers require a session"),

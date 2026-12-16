@@ -9,7 +9,7 @@ behavior differs or the reference ships it on a surface we don't cover.
 **Missing** means no corresponding feature was found. Freefall experimental
 and roadmap items are identified as such.
 
-Current matrix: 18 aligned, 37 partial, 16 missing.
+Current matrix: 19 aligned, 37 partial, 15 missing.
 
 Reference paths under `src/freefall/` below are abbreviated as `ff/`;
 `Core`, `Client`, and `App` denote the corresponding Swift modules under
@@ -63,7 +63,7 @@ exposed in the macOS app or that the Rust reference clients have GUI parity.
 | OpenAI Decisions and Jev/TypeSafe deciders | Missing | `ff/decide/{openai_decisions,jev}.py` → no equivalent. |
 | OpenAI-compatible Chat Completions | Aligned | `ff/providers/openai_compatible.py` → `crates/brain/src/planner.rs`: thin streaming HTTP adapter with custom endpoint. |
 | Ollama, LM Studio, vLLM | Partial | `ff/config.py`, `ff/providers/openai_compatible.py` → compatible endpoint route, no dedicated selectors, defaults, diagnostics, or per-server verification. |
-| OpenAI Responses API | Missing | `ff/providers/openai_responses.py` → Chat Completions and Realtime are separate APIs, not substitutes for Responses. |
+| OpenAI Responses API | Aligned | `ff/providers/openai_responses.py` → selectable OpenAI Responses planner in `crates/brain/src/planner.rs`, with streaming text/image input, storage disabled by request, typed output and the same local execution gate. HTTP transport verified against a mock, not a live account. |
 | Anthropic Messages and Gemini streaming | Aligned | `ff/providers/{anthropic,gemini}.py` → `crates/brain/src/planner.rs`: mock-tested thin HTTP adapters. |
 | OpenRouter | Partial | `ff/providers/openrouter.py` → generic OpenAI-compatible endpoint can be configured, no native adapter settings or verification. |
 | Gemini Computer Use | Missing | `ff/providers/gemini_computer_use.py` → no dedicated computer-use API/action translation. |

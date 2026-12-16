@@ -1,4 +1,4 @@
-param([string]$Evidence = (Join-Path $HOME 'e2e-evidence'), [switch]$Early)
+param([string]$Evidence = (Join-Path $HOME 'e2e-evidence'), [switch]$Early, [switch]$Responses)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root 'target/debug/openskydive-desktop.exe'
@@ -152,6 +152,23 @@ try {
         }
     }
     if ([ShortcutWindow]::ReadEditor($editorControl) -ne 'Disposable shortcut test document') { throw 'Wrong scratch document selected' }
+    if ($Responses) {
+        Press 'Settings'
+        Pick 'Provider' 'OpenAI Responses'
+        Fill 'Model name' 'fixture'
+        Fill 'Base URL (optional)' 'http://127.0.0.1:8777/v1'
+        Press 'Done'
+        Fill 'Message' 'type Responses verified'
+        Press 'Send message'
+        $null = Wait-For 'Responses action updated scratch document' {
+            [ShortcutWindow]::ReadEditor($editorControl) -eq 'Responses verified'
+        }
+        $null = Wait-For 'Responses mock received the provider request' {
+            Select-String -LiteralPath $errLog -Pattern 'Mock Responses planner: type_text' -Quiet
+        }
+        Write-Host 'OpenAI Responses: selected in desktop Settings; mock action verified in Notepad'
+        return
+    }
     if ($Early) {
         $inputScript = Join-Path $PSScriptRoot 'windows-sendinput.ps1'
         $talk = Start-Process powershell.exe -WindowStyle Hidden -ArgumentList @(
