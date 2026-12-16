@@ -440,6 +440,61 @@ async fn companion_plans_successive_steps_over_the_versioned_socket() {
     assert!(matches!(action, Action::KeyChord { element, .. } if element == "field"));
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn reusable_brain_authenticates_and_accepts_separate_sessions() {
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::{Value, json};
+    use std::{process::Stdio, time::Duration};
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        process::Command,
+        time::timeout,
+    };
+    use tokio_tungstenite::{connect_async, tungstenite::Message};
+    use uuid::Uuid;
+
+    timeout(Duration::from_secs(12), async {
+        let client_nonce = Uuid::new_v4();
+        let brain_nonce = Uuid::new_v4();
+        let mut server = Command::new(env!("CARGO_BIN_EXE_openskydive-brain"))
+            .arg("--serve").stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true)
+            .spawn().unwrap();
+        let mut stdin = server.stdin.take().unwrap();
+        let config = json!({
+            "settings":{"provider":"demo","endpoint":"","model":"","share_image":false},
+            "client_nonce":client_nonce,"brain_nonce":brain_nonce,"listen_first":false
+        });
+        stdin.write_all(format!("{config}\n").as_bytes()).await.unwrap();
+        drop(stdin);
+        let port = BufReader::new(server.stdout.take().unwrap()).lines().next_line()
+            .await.unwrap().unwrap().parse::<u16>().unwrap();
+        let url = format!("ws://127.0.0.1:{port}/v1/session");
+
+        let (mut rejected, _) = connect_async(&url).await.unwrap();
+        let hello = json!({"type":"hello","version":1,"nonce":Uuid::new_v4()});
+        rejected.send(Message::Text(hello.to_string().into())).await.unwrap();
+        assert!(!matches!(rejected.next().await, Some(Ok(Message::Text(_)))));
+
+        let (request, observation) = fixture();
+        for _ in 0..2 {
+            let (mut wire, _) = connect_async(&url).await.unwrap();
+            let hello = json!({"type":"hello","version":1,"nonce":client_nonce});
+            wire.send(Message::Text(hello.to_string().into())).await.unwrap();
+            let response = wire.next().await.unwrap().unwrap();
+            assert_eq!(serde_json::from_str::<Value>(response.to_text().unwrap()).unwrap(),
+                json!({"type":"hello","version":1,"nonce":brain_nonce}));
+            let observe = json!({"type":"observe","request":request,"observation":observation,"receipts":[]});
+            wire.send(Message::Text(observe.to_string().into())).await.unwrap();
+            let response = wire.next().await.unwrap().unwrap();
+            let response: Value = serde_json::from_str(response.to_text().unwrap()).unwrap();
+            assert_eq!(response["type"], "command");
+            assert!(matches!(skydive_protocol::command::decode(response["line"].as_str().unwrap()).unwrap(),
+                Action::TypeText { text, .. } if text == "hello"));
+            wire.close(None).await.unwrap();
+        }
+    }).await.unwrap();
+}
+
 fn fixture() -> (Request, Observation) {
     let request = Request {
         mode: Mode::Drive,

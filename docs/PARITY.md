@@ -9,7 +9,7 @@ behavior differs or the reference ships it on a surface we don't cover.
 **Missing** means no corresponding feature was found. Freefall experimental
 and roadmap items are identified as such.
 
-Current matrix: 19 aligned, 40 partial, 12 missing.
+Current matrix: 19 aligned, 41 partial, 11 missing.
 
 Reference paths under `src/freefall/` below are abbreviated as `ff/`;
 `Core`, `Client`, and `App` denote the corresponding Swift modules under
@@ -49,7 +49,7 @@ exposed in the macOS app or that the Rust reference clients have GUI parity.
 | Capability | Status | Freefall → openSkydive |
 | --- | --- | --- |
 | Separate client and brain | Aligned | `ff/server/`, `Client/{BrainProcess,BrainConnection}.swift` → `native/{brain_link,bin/openskydive-brain}.rs`: Tauri starts task-scoped Rust child; reference can reuse a server. |
-| Public reusable server / independently addressable remote brain | Missing | `ff/cli.py:cmd_serve`, `Client/BrainConnection.swift`, `clients/core/` → private authenticated per-task loopback rather than attachable service. |
+| Public reusable server / independently addressable remote brain | Partial | `ff/cli.py:cmd_serve`, `Client/BrainConnection.swift`, `clients/core/` → `openskydive-brain --serve` accepts sequential, authenticated loopback sessions without restarting. No LAN binding, multi-client operation, or desktop attach UI. |
 | JSON control events and versioning | Partial | `protocol/freefall-protocol.v1.json`, `ff/server/dispatch.py`, `Core/Protocol.swift` → `native/brain_link.rs`: own hello and request/receipt/voice/interruption messages; no wire compatibility, NACK, independent live start/state/activity/transcript, clock or task events. |
 | Binary media header | Aligned | `protocol/README.md`, `Core/MediaFrame.swift` → `crates/protocol/src/media.rs`: 13-byte kind/timestamp/sequence header with JPEG and PCM types; no claim of session interoperability. |
 | AX query, table grounding and frame metadata | Partial | `ff/elements.py`, `Core/ElementTable.swift`, `protocol/freefall-protocol.v1.json` → `crates/platform/src/windows.rs`, `crates/protocol/src/lib.rs`: scoped UIA snapshot IDs; no separately queryable AX/grounding or frame-to-display metadata events. |

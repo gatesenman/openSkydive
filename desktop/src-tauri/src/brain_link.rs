@@ -550,15 +550,24 @@ impl ClientWire {
     }
 }
 
-pub fn serve(runtime: tokio::runtime::Runtime) -> Result<()> {
+pub fn serve(runtime: tokio::runtime::Runtime, reusable: bool) -> Result<()> {
     let mut stdin = std::io::stdin().lock();
     let mut config = String::new();
     stdin.read_line(&mut config)?;
     let bootstrap: Bootstrap = serde_json::from_str(&config)?;
-    std::thread::spawn(|| {
-        let _ = std::io::stdin().lock().read_line(&mut String::new());
-        std::process::exit(0);
-    });
+    if reusable {
+        ensure!(
+            !bootstrap.client_nonce.is_nil()
+                && !bootstrap.brain_nonce.is_nil()
+                && bootstrap.client_nonce != bootstrap.brain_nonce,
+            "Serve mode requires separate client and brain nonces"
+        );
+    } else {
+        std::thread::spawn(|| {
+            let _ = std::io::stdin().lock().read_line(&mut String::new());
+            std::process::exit(0);
+        });
+    }
     drop(stdin);
     runtime.block_on(async {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
@@ -567,271 +576,305 @@ pub fn serve(runtime: tokio::runtime::Runtime) -> Result<()> {
             .transpose()?;
         println!("{}", listener.local_addr()?.port());
         std::io::stdout().flush()?;
-        let mut wire = timeout(STARTUP, async {
+        if reusable {
             loop {
-                let (stream, _) = listener.accept().await?;
-                let session = timeout(Duration::from_secs(1), async {
-                    let mut wire =
-                        accept_hdr_async(stream, |request: &Upgrade, response: Upgraded| {
-                            if request.uri().path() != PATH
-                                || request.headers().contains_key("origin")
-                            {
-                                return Err(Upgraded::builder()
-                                    .status(403)
-                                    .body(None)
-                                    .expect("valid response"));
-                            }
-                            Ok(response)
-                        })
-                        .await?;
-                    match receive(&mut wire).await? {
-                        ClientEvent::Hello { version, nonce }
-                            if version == VERSION && nonce == bootstrap.client_nonce =>
-                        {
-                            send(
-                                &mut wire,
-                                &BrainEvent::Hello {
-                                    version: VERSION,
-                                    nonce: bootstrap.brain_nonce,
-                                },
-                            )
-                            .await?;
-                            Ok::<_, anyhow::Error>(wire)
-                        }
-                        _ => bail!("Client handshake mismatch"),
-                    }
-                })
-                .await;
-                if let Ok(Ok(wire)) = session {
-                    break Ok::<_, anyhow::Error>(wire);
+                let wire = accept_client(&listener, &bootstrap).await?;
+                let _ = serve_session(wire, &bootstrap, planner.as_deref()).await;
+            }
+        }
+        let wire = timeout(STARTUP, accept_client(&listener, &bootstrap)).await??;
+        drop(listener);
+        serve_session(wire, &bootstrap, planner.as_deref()).await
+    })
+}
+
+async fn accept_client(
+    listener: &TcpListener,
+    bootstrap: &Bootstrap,
+) -> Result<WebSocketStream<TcpStream>> {
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let session = timeout(Duration::from_secs(1), async {
+            let mut wire = accept_hdr_async(stream, |request: &Upgrade, response: Upgraded| {
+                if request.uri().path() != PATH || request.headers().contains_key("origin") {
+                    return Err(Upgraded::builder()
+                        .status(403)
+                        .body(None)
+                        .expect("valid response"));
                 }
+                Ok(response)
+            })
+            .await?;
+            match receive(&mut wire).await? {
+                ClientEvent::Hello { version, nonce }
+                    if version == VERSION && nonce == bootstrap.client_nonce =>
+                {
+                    send(
+                        &mut wire,
+                        &BrainEvent::Hello {
+                            version: VERSION,
+                            nonce: bootstrap.brain_nonce,
+                        },
+                    )
+                    .await?;
+                    Ok::<_, anyhow::Error>(wire)
+                }
+                _ => bail!("Client handshake mismatch"),
             }
         })
-        .await??;
-        drop(listener);
-        let (outgoing, mut media) = mpsc::channel(16);
-        let (interrupt, mut interrupted) = watch::channel(false);
-        let live = if bootstrap.settings.provider.is_live() {
-            match Live::connect(&bootstrap.settings, outgoing, interrupt, bootstrap.listen_first).await {
-                Ok(live) => Some(live),
-                Err(error) => {
-                    send(&mut wire, &brain_error(error)).await?;
-                    return Ok(());
-                }
-            }
-        } else { None };
-        let allow_screen = bootstrap.settings.share_image
-            && !matches!(bootstrap.settings.provider, crate::Provider::Demo);
-        let mut screen = None;
-        let mut voice: Option<VoiceCapture> = None;
-        let mut audio_in = None;
-        let mut observed = false;
-        let mut audio_out = 0;
-        let clock = Instant::now();
-        loop {
-            let event = tokio::select! {
-                biased;
-                Ok(_) = interrupted.wait_for(|value| *value), if live.is_some() => {
-                    send(&mut wire, &BrainEvent::Interrupted).await?;
-                    return Ok(());
-                },
-                event = async {
-                    tokio::select! {
-                        Some(payload) = media.recv(), if live.is_some() => LiveIo::Audio(payload),
-                        incoming = receive_message(&mut wire) => LiveIo::Frame(incoming),
-                    }
-                } => event,
-            };
-            let incoming = match event {
-                LiveIo::Audio(payload) => {
-                    send_live_audio(&mut wire, &payload, &mut audio_out, clock).await?;
-                    continue;
-                }
-                LiveIo::Frame(incoming) => incoming?,
-                LiveIo::Candidate(_) => unreachable!(),
-            };
-            let Some(message) = incoming else { break };
-            let event: ClientEvent = match message {
-                Message::Text(data) => serde_json::from_str(data.as_str())?,
-                Message::Binary(data) => {
-                    let frame = Frame::decode(&data)?;
-                    match frame.kind {
-                        Kind::ScreenJpeg if allow_screen => update_screen(&mut screen, frame, live.as_ref()).await?,
-                        Kind::AudioIn if live.is_some() => {
-                            audio_in = Some(media_order(frame, audio_in)?);
-                            if observed { live.as_ref().unwrap().audio(frame.payload).await?; }
-                        }
-                        Kind::AudioIn => voice
-                            .as_mut()
-                            .context("Audio frame outside a capture")?
-                            .receive(frame)?,
-                        _ => bail!("Unexpected media stream"),
-                    }
-                    continue;
-                }
-                _ => bail!("Unexpected brain message frame"),
-            };
-            let event = match event {
-                ClientEvent::VoiceStart => {
-                    let response = match Speech::new(&bootstrap.settings) {
-                        Ok(speech) => {
-                            voice = Some(VoiceCapture {
-                                speech,
-                                pcm: Vec::new(),
-                                previous: None,
-                            });
-                            BrainEvent::VoiceReady
-                        }
-                        Err(err) => brain_error(err),
-                    };
-                    send(&mut wire, &response).await?;
-                    continue;
-                }
-                ClientEvent::VoiceTranscript { final_segment } => {
-                    let response = if let Some(capture) = voice.as_ref() {
-                        match capture.speech.transcribe(&capture.pcm).await {
-                            Ok(text) => BrainEvent::Transcript { text },
-                            Err(err) => brain_error(err),
-                        }
-                    } else {
-                        brain_error(anyhow::anyhow!("Voice capture is not active"))
-                    };
-                    if final_segment {
-                        voice = None;
-                    }
-                    send(&mut wire, &response).await?;
-                    continue;
-                }
-                ClientEvent::VoiceRequestDecision { text } => {
-                    let response = match voice.as_ref() {
-                        Some(capture) => match capture.speech.request_decision(&bootstrap.settings.model, &text).await {
-                            Ok(decision) => BrainEvent::VoiceRequestDecision {
-                                for_me: decision.for_me,
-                                request_complete: decision.request_complete,
-                            },
-                            Err(err) => brain_error(err),
-                        },
-                        None => brain_error(anyhow::anyhow!("Voice capture is not active")),
-                    };
-                    send(&mut wire, &response).await?;
-                    continue;
-                }
-                ClientEvent::Speak { text } => {
-                    let spoken = match Speech::new(&bootstrap.settings) {
-                        Ok(speech) => speech.synthesize(&text).await,
-                        Err(err) => Err(err),
-                    };
-                    let response = match spoken {
-                        Ok(pcm) => {
-                            for (index, payload) in pcm.chunks(MAX_AUDIO_BYTES).enumerate() {
-                                let sequence = index as u32 + 1;
-                                let frame = Frame {
-                                    kind: Kind::VoiceOut,
-                                    timestamp: index as f64,
-                                    sequence,
-                                    payload,
-                                }
-                                .encode()?;
-                                wire.send(Message::Binary(frame.into())).await?;
-                            }
-                            BrainEvent::Spoken
-                        }
-                        Err(err) => brain_error(err),
-                    };
-                    send(&mut wire, &response).await?;
-                    continue;
-                }
-                event => event,
-            };
-            let ClientEvent::Observe {
-                request,
-                mut observation,
-                screen_sequence,
-                receipts,
-            } = event
-            else {
-                bail!("Unexpected client handshake");
-            };
-            ensure!(
-                observation.jpeg.is_none(),
-                "Screen data must use binary framing"
-            );
-            observation.jpeg = screen_sequence
-                .map(|sequence| {
-                    screen
-                        .as_ref()
-                        .filter(|frame| frame.sequence == sequence)
-                        .map(|frame| frame.jpeg.clone())
-                        .context("Observation references an unavailable frame")
-                })
-                .transpose()?;
-            let history: Vec<_> = receipts
-                .into_iter()
-                .map(|r| Receipt {
-                    intent: r.intent,
-                    status: r.status,
-                })
-                .collect();
-            observed = true;
-            let candidate = if let Some(live) = &live {
-                let plan = live.candidate(&request, &observation, &history);
-                tokio::pin!(plan);
-                loop {
-                    tokio::select! {
-                        biased;
-                        Ok(_) = interrupted.wait_for(|value| *value) => {
-                            send(&mut wire, &BrainEvent::Interrupted).await?;
-                            return Ok(());
-                        }
-                        event = async {
-                            tokio::select! {
-                                Some(payload) = media.recv() => LiveIo::Audio(payload),
-                                candidate = &mut plan => LiveIo::Candidate(candidate),
-                                frame = receive_message(&mut wire) => LiveIo::Frame(frame),
-                            }
-                        } => match event {
-                            LiveIo::Audio(payload) => send_live_audio(&mut wire, &payload, &mut audio_out, clock).await?,
-                            LiveIo::Candidate(candidate) => break candidate,
-                            LiveIo::Frame(frame) => match frame? {
-                                Some(Message::Binary(bytes)) => {
-                                    let frame = Frame::decode(&bytes)?;
-                                    match frame.kind {
-                                        Kind::ScreenJpeg if allow_screen => update_screen(&mut screen, frame, Some(live)).await?,
-                                        Kind::AudioIn => {
-                                            audio_in = Some(media_order(frame, audio_in)?);
-                                            live.audio(frame.payload).await?;
-                                        }
-                                        _ => bail!("Unexpected media during a Live action"),
-                                    }
-                                }
-                                None => return Ok(()),
-                                _ => bail!("Unexpected control during a Live action"),
-                            },
-                        },
-                    }
-                }
-            } else {
-                planner.as_ref().context("Missing planner")?.candidate(&request, &observation, &history).await
-            };
-            if *interrupted.borrow() {
-                send(&mut wire, &BrainEvent::Interrupted).await?;
+        .await;
+        if let Ok(Ok(wire)) = session {
+            break Ok::<_, anyhow::Error>(wire);
+        }
+    }
+}
+
+async fn serve_session(
+    mut wire: WebSocketStream<TcpStream>,
+    bootstrap: &Bootstrap,
+    planner: Option<&dyn Planner>,
+) -> Result<()> {
+    let (outgoing, mut media) = mpsc::channel(16);
+    let (interrupt, mut interrupted) = watch::channel(false);
+    let live = if bootstrap.settings.provider.is_live() {
+        match Live::connect(
+            &bootstrap.settings,
+            outgoing,
+            interrupt,
+            bootstrap.listen_first,
+        )
+        .await
+        {
+            Ok(live) => Some(live),
+            Err(error) => {
+                send(&mut wire, &brain_error(error)).await?;
                 return Ok(());
             }
-            let response = match candidate.and_then(|candidate| {
-                    let line = command::encode(&candidate.action)
-                        .context("Cannot encode brain command")?;
-                    Ok(BrainEvent::Command {
-                        line,
-                        decision: candidate.decision,
-                    })
-                }) {
-                Ok(event) => event,
-                Err(error) => brain_error(error),
-            };
-            send(&mut wire, &response).await?;
         }
-        Ok(())
-    })
+    } else {
+        None
+    };
+    let allow_screen = bootstrap.settings.share_image
+        && !matches!(bootstrap.settings.provider, crate::Provider::Demo);
+    let mut screen = None;
+    let mut voice: Option<VoiceCapture> = None;
+    let mut audio_in = None;
+    let mut observed = false;
+    let mut audio_out = 0;
+    let clock = Instant::now();
+    loop {
+        let event = tokio::select! {
+            biased;
+            Ok(_) = interrupted.wait_for(|value| *value), if live.is_some() => {
+                send(&mut wire, &BrainEvent::Interrupted).await?;
+                return Ok(());
+            },
+            event = async {
+                tokio::select! {
+                    Some(payload) = media.recv(), if live.is_some() => LiveIo::Audio(payload),
+                    incoming = receive_message(&mut wire) => LiveIo::Frame(incoming),
+                }
+            } => event,
+        };
+        let incoming = match event {
+            LiveIo::Audio(payload) => {
+                send_live_audio(&mut wire, &payload, &mut audio_out, clock).await?;
+                continue;
+            }
+            LiveIo::Frame(incoming) => incoming?,
+            LiveIo::Candidate(_) => unreachable!(),
+        };
+        let Some(message) = incoming else { break };
+        let event: ClientEvent = match message {
+            Message::Text(data) => serde_json::from_str(data.as_str())?,
+            Message::Binary(data) => {
+                let frame = Frame::decode(&data)?;
+                match frame.kind {
+                    Kind::ScreenJpeg if allow_screen => {
+                        update_screen(&mut screen, frame, live.as_ref()).await?
+                    }
+                    Kind::AudioIn if live.is_some() => {
+                        audio_in = Some(media_order(frame, audio_in)?);
+                        if observed {
+                            live.as_ref().unwrap().audio(frame.payload).await?;
+                        }
+                    }
+                    Kind::AudioIn => voice
+                        .as_mut()
+                        .context("Audio frame outside a capture")?
+                        .receive(frame)?,
+                    _ => bail!("Unexpected media stream"),
+                }
+                continue;
+            }
+            _ => bail!("Unexpected brain message frame"),
+        };
+        let event = match event {
+            ClientEvent::VoiceStart => {
+                let response = match Speech::new(&bootstrap.settings) {
+                    Ok(speech) => {
+                        voice = Some(VoiceCapture {
+                            speech,
+                            pcm: Vec::new(),
+                            previous: None,
+                        });
+                        BrainEvent::VoiceReady
+                    }
+                    Err(err) => brain_error(err),
+                };
+                send(&mut wire, &response).await?;
+                continue;
+            }
+            ClientEvent::VoiceTranscript { final_segment } => {
+                let response = if let Some(capture) = voice.as_ref() {
+                    match capture.speech.transcribe(&capture.pcm).await {
+                        Ok(text) => BrainEvent::Transcript { text },
+                        Err(err) => brain_error(err),
+                    }
+                } else {
+                    brain_error(anyhow::anyhow!("Voice capture is not active"))
+                };
+                if final_segment {
+                    voice = None;
+                }
+                send(&mut wire, &response).await?;
+                continue;
+            }
+            ClientEvent::VoiceRequestDecision { text } => {
+                let response = match voice.as_ref() {
+                    Some(capture) => match capture
+                        .speech
+                        .request_decision(&bootstrap.settings.model, &text)
+                        .await
+                    {
+                        Ok(decision) => BrainEvent::VoiceRequestDecision {
+                            for_me: decision.for_me,
+                            request_complete: decision.request_complete,
+                        },
+                        Err(err) => brain_error(err),
+                    },
+                    None => brain_error(anyhow::anyhow!("Voice capture is not active")),
+                };
+                send(&mut wire, &response).await?;
+                continue;
+            }
+            ClientEvent::Speak { text } => {
+                let spoken = match Speech::new(&bootstrap.settings) {
+                    Ok(speech) => speech.synthesize(&text).await,
+                    Err(err) => Err(err),
+                };
+                let response = match spoken {
+                    Ok(pcm) => {
+                        for (index, payload) in pcm.chunks(MAX_AUDIO_BYTES).enumerate() {
+                            let sequence = index as u32 + 1;
+                            let frame = Frame {
+                                kind: Kind::VoiceOut,
+                                timestamp: index as f64,
+                                sequence,
+                                payload,
+                            }
+                            .encode()?;
+                            wire.send(Message::Binary(frame.into())).await?;
+                        }
+                        BrainEvent::Spoken
+                    }
+                    Err(err) => brain_error(err),
+                };
+                send(&mut wire, &response).await?;
+                continue;
+            }
+            event => event,
+        };
+        let ClientEvent::Observe {
+            request,
+            mut observation,
+            screen_sequence,
+            receipts,
+        } = event
+        else {
+            bail!("Unexpected client handshake");
+        };
+        ensure!(
+            observation.jpeg.is_none(),
+            "Screen data must use binary framing"
+        );
+        observation.jpeg = screen_sequence
+            .map(|sequence| {
+                screen
+                    .as_ref()
+                    .filter(|frame| frame.sequence == sequence)
+                    .map(|frame| frame.jpeg.clone())
+                    .context("Observation references an unavailable frame")
+            })
+            .transpose()?;
+        let history: Vec<_> = receipts
+            .into_iter()
+            .map(|r| Receipt {
+                intent: r.intent,
+                status: r.status,
+            })
+            .collect();
+        observed = true;
+        let candidate = if let Some(live) = &live {
+            let plan = live.candidate(&request, &observation, &history);
+            tokio::pin!(plan);
+            loop {
+                tokio::select! {
+                    biased;
+                    Ok(_) = interrupted.wait_for(|value| *value) => {
+                        send(&mut wire, &BrainEvent::Interrupted).await?;
+                        return Ok(());
+                    }
+                    event = async {
+                        tokio::select! {
+                            Some(payload) = media.recv() => LiveIo::Audio(payload),
+                            candidate = &mut plan => LiveIo::Candidate(candidate),
+                            frame = receive_message(&mut wire) => LiveIo::Frame(frame),
+                        }
+                    } => match event {
+                        LiveIo::Audio(payload) => send_live_audio(&mut wire, &payload, &mut audio_out, clock).await?,
+                        LiveIo::Candidate(candidate) => break candidate,
+                        LiveIo::Frame(frame) => match frame? {
+                            Some(Message::Binary(bytes)) => {
+                                let frame = Frame::decode(&bytes)?;
+                                match frame.kind {
+                                    Kind::ScreenJpeg if allow_screen => update_screen(&mut screen, frame, Some(live)).await?,
+                                    Kind::AudioIn => {
+                                        audio_in = Some(media_order(frame, audio_in)?);
+                                        live.audio(frame.payload).await?;
+                                    }
+                                    _ => bail!("Unexpected media during a Live action"),
+                                }
+                            }
+                            None => return Ok(()),
+                            _ => bail!("Unexpected control during a Live action"),
+                        },
+                    },
+                }
+            }
+        } else {
+            planner
+                .context("Missing planner")?
+                .candidate(&request, &observation, &history)
+                .await
+        };
+        if *interrupted.borrow() {
+            send(&mut wire, &BrainEvent::Interrupted).await?;
+            return Ok(());
+        }
+        let response = match candidate.and_then(|candidate| {
+            let line = command::encode(&candidate.action).context("Cannot encode brain command")?;
+            Ok(BrainEvent::Command {
+                line,
+                decision: candidate.decision,
+            })
+        }) {
+            Ok(event) => event,
+            Err(error) => brain_error(error),
+        };
+        send(&mut wire, &response).await?;
+    }
+    Ok(())
 }
 
 async fn send_live_audio<S: AsyncRead + AsyncWrite + Unpin>(

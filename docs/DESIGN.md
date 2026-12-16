@@ -44,6 +44,18 @@ capture and optional spoken replies are separate from screenshot permission.
 Windows can speak completion summaries via local SAPI, or play opt-in
 provider PCM returned in binary frames.
 
+For local integration, start `openskydive-brain --serve` and feed it one JSON
+bootstrap line on stdin: `settings` (the desktop provider settings),
+`client_nonce` and `brain_nonce` (two separately generated random v4 UUIDs),
+and `listen_first` (boolean). Keep the nonces private. Read the listener port
+from stdout. Connect to `ws://127.0.0.1:<port>/v1/session` and exchange
+`{"type":"hello","version":1,"nonce":"…"}`: send the client nonce and verify
+the returned brain nonce before sending observations. The server does not
+accept browser origins, binds only to loopback, and processes one client at a
+time. Each connection gets fresh media and provider-session state. Stop the
+server through its supervising process; unlike the spawned mode, closing
+stdin does not stop it.
+
 The OpenAI Realtime and Gemini Live provider choices keep an upstream
 WebSocket open for the duration of a task. With screenshot sharing enabled,
 the desktop captures the selected window every second, suppresses identical
