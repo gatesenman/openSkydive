@@ -1,0 +1,142 @@
+# Freefall parity audit — round 1 baseline
+
+Reference: [Freefall at `98e1c32`](https://github.com/walidboulanouar/freefall/tree/98e1c3279f3461b33b78219e845ab64a439cf6e6).
+This is a code and documentation comparison, not an API compatibility claim or
+an audit of proprietary OpenAI Skydive. **Aligned** means the named feature
+exists with substantially equivalent intent, not that the implementation,
+formats, or supported platforms are identical. **Partial** means an important
+behavior differs or the reference ships it on a surface we don't cover.
+**Missing** means no corresponding feature was found. Freefall experimental
+and roadmap items are identified as such.
+
+Reference paths under `src/freefall/` below are abbreviated as `ff/`;
+`Core`, `Client`, and `App` denote the corresponding Swift modules under
+`app/Sources/Freefall*`. openSkydive paths under `desktop/src-tauri/src/`
+are abbreviated as `native/`. The audit includes alternate command-line and
+client implementations; it does not assume Python CLI capabilities are
+exposed in the macOS app or that the Rust reference clients have GUI parity.
+
+## Desktop, execution, and safety
+
+| Capability | Status | Freefall → openSkydive |
+| --- | --- | --- |
+| Floating assistant / tray entry | Aligned | `App/PopoverView.swift`, `App/main.swift` → `desktop/src/workspace.tsx`, `desktop/src/floating.ts`, `native/main.rs`: menu-bar popover vs floating panel and tray. |
+| Guide | Partial | `Client/ClientSession.swift`, `Core/Commands.swift` → `crates/brain/src/lib.rs`, `desktop/src/main.tsx`: preview and fly to target, no acting; lacks narrated explanation and ink grammar. |
+| Dry-run | Aligned | `ff/act/executor.py`, `Client/Executor.swift` → `crates/brain/src/lib.rs`: plans without posting input; developer CLI demo also dry-runs. |
+| Background | Partial | `Client/Executor.swift`, `Client/AX.swift` → `crates/platform/src/windows.rs`: target-local UIA only, no process-targeted input fallback, and approval for each step. Windows E2E checks foreground and pointer stay unchanged. |
+| Drive | Partial | `Client/Executor.swift`, `App/SettingsView.swift` → `crates/platform/src/windows.rs`, `crates/brain/src/lib.rs`: verified target, UIA preferred then input fallback, conservative automatic actions; no separate Drive settings opt-in. |
+| Local enforcement, freshness, and receipts | Aligned | `ff/safety/gate.py`, `Core/Safety.swift`, `Core/ElementTable.swift` → `crates/brain/src/{lib,session}.rs`, `crates/platform/src/windows.rs`: model output cannot grant permission; validate observation, mode, target and expiry, then re-observe. |
+| Confirm sends/deletes/payments and other risky actions | Aligned | `ff/safety/gate.py`, `Client/ClientSession.swift` → `crates/brain/src/lib.rs`, `desktop/src/conversation.tsx`: inline confirm/reject, narrower auto-execute allowlist. Credentials remain blocked; no attempt to match less restrictive paths. |
+| Confirmation countdown pill | Missing | `Client/UI/BuddyViews.swift` → chat approval expires in native gate, but no onscreen countdown or floating Cancel/Now pill. |
+| Password redaction and input guard | Aligned | `ff/redact.py`, `Client/Elements.swift` → `crates/platform/src/windows.rs`: excludes protected fields from text observation and checks live target before executing. Does not scrub text embedded in shared screen pixels. |
+| Emergency double Esc and stop | Aligned | `ff/safety/killswitch.py`, `Client/InputTap.swift` → `native/main.rs`, `scripts/windows-shortcuts-e2e.ps1`: verified with actual OS keyboard events; different timing window, plus Ctrl+Shift+Backspace. |
+| Human mouse / keyboard takeover | Missing | `ff/act/interrupt{,_win}.py`, `Client/InputTap.swift`, `Client/ClientSession.swift` → shortcut poll only; no general takeover or injected-event classification. Reference default pauses Dry-run/Drive, not Background/Guide. |
+| Hold-to-talk shortcut and release | Aligned | `Client/InputTap.swift`, `Client/Audio.swift` → `native/main.rs`, `desktop/src/voice.ts`: Ctrl+Space, tested through WAV → STT → Notepad. |
+| Companion flight, target border, intent bubble | Partial | `Client/UI/{Overlay,Flight,BuddyViews}.swift` → `desktop/src/main.tsx`, `desktop/src/style.css`, `native/main.rs`: click-through flight and arrival-gated action exist; latest visual check did not conclusively capture movement. |
+| Companion state machine, pointer follow, audio rings, trail, pause/error/done animation | Partial | `Client/UI/{BuddyModel,BuddyViews}.swift` → status dot, task cards and Mini status; not the complete reference states/animations. |
+| Draw, circle, arrow, clear / inspect detail | Missing | `Core/Commands.swift`, `Client/UI/Overlay.swift`, `ff/commands.py` → basic rectangular highlight only; no separate ink or inspect commands. |
+| Task book, activation, notes, history | Partial | `ff/tasks/`, `App/{HistoryView,AppState}.swift` → current run and temporary chat turns in `desktop/src/workspace.tsx`; no managed task book, notes, or history view. |
+| Onboarding wizard and permission remediation | Missing | `App/OnboardingView.swift`, `Client/PermissionAdvance.swift` → settings and errors, no walkthrough, readiness diagnostics or OS settings deep links. |
+| App share and curated screenshots | Missing | `App/{ShareView,Shots}.swift` → troubleshooting evidence scripts only. |
+| Local credential storage | Aligned | `Client/{KeychainWrite,KeychainDraft,BrainProcess}.swift` → `native/{lib,main}.rs`: OS keychain via Rust keyring, no key in control wire; child looks it up. |
+| Config / provider selection | Partial | `ff/config.py`, `App/SettingsView.swift` → `desktop/src/{workspace-state,settings}.tsx`: local preferences and provider endpoint/model controls, no equivalent TOML + environment precedence or independent planner/decider/STT/Live defaults. |
+| Privacy disclosure and no hidden telemetry | Partial | `ff/{privacy,telemetry}.py`, `Core/Disclosure.swift`, `docs/what-leaves-your-computer/index.html` → `README.md`, `docs/DESIGN.md`, `desktop/src/settings.tsx`: selected context, screenshot and mic controls; no per-provider disclosure screen or equivalent outbound matrix in UI. |
+
+## Brain, protocol, providers, and tools
+
+| Capability | Status | Freefall → openSkydive |
+| --- | --- | --- |
+| Separate client and brain | Aligned | `ff/server/`, `Client/{BrainProcess,BrainConnection}.swift` → `native/{brain_link,bin/openskydive-brain}.rs`: Tauri starts task-scoped Rust child; reference can reuse a server. |
+| Public reusable server / independently addressable remote brain | Missing | `ff/cli.py:cmd_serve`, `Client/BrainConnection.swift`, `clients/core/` → private authenticated per-task loopback rather than attachable service. |
+| JSON control events and versioning | Partial | `protocol/freefall-protocol.v1.json`, `ff/server/dispatch.py`, `Core/Protocol.swift` → `native/brain_link.rs`: own hello and request/receipt/voice/interruption messages; no wire compatibility, NACK, independent live start/state/activity/transcript, clock or task events. |
+| Binary media header | Aligned | `protocol/README.md`, `Core/MediaFrame.swift` → `crates/protocol/src/media.rs`: 13-byte kind/timestamp/sequence header with JPEG and PCM types; no claim of session interoperability. |
+| AX query, table grounding and frame metadata | Partial | `ff/elements.py`, `Core/ElementTable.swift`, `protocol/freefall-protocol.v1.json` → `crates/platform/src/windows.rs`, `crates/protocol/src/lib.rs`: scoped UIA snapshot IDs; no separately queryable AX/grounding or frame-to-display metadata events. |
+| Stream line-shaped commands and reparse at client | Partial | `ff/brain/loop.py`, `ff/commands.py`, `Core/Commands.swift` → `crates/brain/src/planner.rs`, `crates/protocol/src/command.rs`: first complete streamed JSON action per observation converts to one local wire line; not a cloud command-line stream executing multiple commands. |
+| Movement, coordinates, mouse buttons and drag | Partial | `ff/act/{mapping,events}.py`, `Core/EventPlan.swift` → typed element click/double-click/scroll; no raw move, drag, arbitrary button and count, or mouse hold grammar. |
+| Keyboard, typing, wait and hold/release grammar | Partial | `ff/commands.py`, `ff/act/keys.py` → `crates/protocol/src/command.rs`, `crates/platform/src/windows.rs`: typed key chord, set value and editor writes; no explicit wait or key holds. |
+| Open apps or folders | Partial | `Core/OpenTarget.swift`, `ff/instant.py` → guarded Windows app enum; no arbitrary folder or Background app launching. |
+| Instant commands and repeat | Partial | `ff/instant.py`, `Client/ClientSession.swift` → `crates/brain/src/planner.rs`: exact local commands incl. show window/select all and calculator launch, not full pointer click, scrolling, tab/zoom/key, quoted typing/open and time-bound again/a-little-more grammar. |
+| Typed for-me/done/risky/stale and offline decisions | Aligned | `ff/decide/local.py`, `ff/decide/base.py` → `crates/brain/src/{lib,planner}.rs`: bounded fields and conservative local heuristic. |
+| Provider structured decisions and decider selection | Partial | `ff/decide/structured.py` → `crates/brain/src/planner.rs`: optional structured decision returned with proposal; no independently selectable backend. |
+| OpenAI Decisions and Jev/TypeSafe deciders | Missing | `ff/decide/{openai_decisions,jev}.py` → no equivalent. |
+| OpenAI-compatible Chat Completions | Aligned | `ff/providers/openai_compatible.py` → `crates/brain/src/planner.rs`: thin streaming HTTP adapter with custom endpoint. |
+| Ollama, LM Studio, vLLM | Partial | `ff/config.py`, `ff/providers/openai_compatible.py` → compatible endpoint route, no dedicated selectors, defaults, diagnostics, or per-server verification. |
+| OpenAI Responses API | Missing | `ff/providers/openai_responses.py` → Chat Completions and Realtime are separate APIs, not substitutes for Responses. |
+| Anthropic Messages and Gemini streaming | Aligned | `ff/providers/{anthropic,gemini}.py` → `crates/brain/src/planner.rs`: mock-tested thin HTTP adapters. |
+| OpenRouter | Partial | `ff/providers/openrouter.py` → generic OpenAI-compatible endpoint can be configured, no native adapter settings or verification. |
+| Gemini Computer Use | Missing | `ff/providers/gemini_computer_use.py` → no dedicated computer-use API/action translation. |
+| ChatGPT subscription via restricted Codex CLI | Missing | `ff/providers/chatgpt.py`, `Core/ChatGPTPlan.swift`, `App/ChatGPTPlanOption.swift` → no read-only ephemeral subprocess, one-tool boundary, or login integration. |
+| Fake/demo provider | Aligned | `ff/providers/fake.py`, `ff/live/fake.py` → local Demo planner and separate loopback Live test mocks. |
+| Live OpenAI Realtime and Gemini Live adapters | Partial | `ff/live/{openai,gemini,agent}.py` → `native/{live,brain_link}.rs`: persistent per task, single `propose_action` tool, local gate; no continuous conversation across tasks. Both transport directions covered by mocks. |
+| Qwen Omni realtime (experimental upstream) | Missing | `ff/live/qwen.py`, `ff/live/resolve.py` → no adapter. |
+| Live `find`, `check`, `say`, `task` | Missing | `ff/live/agent.py` → only an action tool with current UIA context, no accessibility-first search with visual fallback, explicit decision query, speech bubble tool or regular-planner delegation. |
+| MCP stdio/HTTP and observe/run/status/tasks/act/decide/point/stop/set mode tools | Missing | `ff/mcp/`, `README.md` → no externally callable MCP interface. |
+| Dexter pointer lane | Missing | `ff/point/{dexter,gestures,wire}.py`, `ff/cli.py` → local companion overlay is not a specialized pointer/grounding service. |
+
+## Screen, voice, and realtime
+
+| Capability | Status | Freefall → openSkydive |
+| --- | --- | --- |
+| Continuous native capture | Partial | `Client/Capture.swift`, `ff/capture/{capturer,backends}.py`: ScreenCaptureKit/mss → `crates/platform/src/capture.rs`, `native/{main,perception}.rs`: selected-window Windows sampling, local watch independent of provider capture; no native push capture backend. |
+| Downscale, timestamp, change gate, latest-only | Partial | `Client/FrameGate.swift`, `ff/capture/{gate,ring}.py` → Windows JPEG downscale and timestamped wire; exact JPEG equality and latest watch value, no visual drift threshold or reference frame ring. |
+| Retina / mixed-DPI multi-display capture and pointer display selection | Partial | `Client/Displays.swift`, `Core/CapturePlan.swift`, `ff/capture/displays*.py` → `desktop/src/floating.ts`, `native/main.rs`: monitor-aware docking/overlay placement, no equivalent selectable screen capture or Retina stream validation. |
+| Whole-display capture and private single-app masking | Missing | `Client/Capture.swift`, `Core/CapturePlan.swift` → deliberately one selected window, not an entire app's windows over a masked display; no whole-display sharing. |
+| Own-window exclusion and configurable excluded apps | Partial | `Client/OwnWindows.swift`, capture `--exclude-app` → `crates/platform/src/windows.rs`: assistant is not a selectable target; no per-app exclusions or display masking. |
+| Mic PCM / WAV test injection | Aligned | `Client/Audio.swift`, `ff/audio/sources.py` → `native/voice.rs`: cpal 24 kHz PCM, debug WAV for PTT, both use normal transcription transport. |
+| PTT partial captions, STT and endpointing | Aligned | `ff/audio/{stt,vad,voice}.py` → `native/{voice,brain_link}.rs`, `desktop/src/voice.ts`: OpenAI-compatible STT, periodic partial and final transcript, energy endpointing. |
+| Act on a complete partial voice request | Missing | `ff/audio/voice.py` batches addressed-to-agent and `intent_complete`; openSkydive PTT partials only fill the composer, and Live adapters do not request an early response from partial speech. |
+| Spoken replies and interruptible local/remote TTS | Partial | `Client/Speech.swift`, `ff/commands.py` → `native/speech.rs`, `desktop/src/workspace.tsx`: optional Windows SAPI/provider TTS on completion, not streaming narration of every reply. |
+| Live duplex PCM and server VAD | Aligned | `ff/live/{openai,gemini}.py`, `Client/Audio.swift` → `native/{live,voice,brain_link}.rs`: opt-in mic, 20 ms PCM, direct playback and provider VAD, verified at mock transport level only. |
+| Live transcript and speaking indicators | Partial | `ff/live/agent.py`, `Client/ClientSession.swift` → mic on/mute and local task status; no Live partial input/output transcript or separate speaking/activity state. |
+| Barge-in and uninterrupted Live session | Partial | `ff/live/agent.py`, `Client/ClientSession.swift` → `native/{live,brain_link,main}.rs`: stops playback and cancels pending work, but tears down task/session. Doesn't undo sent input. |
+| User steering and redirect | Partial | `Client/ClientSession.swift`, `ff/server/session.py` → `desktop/src/workspace.tsx`, `native/main.rs`: new typed instruction revokes old run and observes fresh; not same-session voice redirection. |
+| Screen + duplex audio + pre-end-of-speech action concurrently | Partial | `ff/live/agent.py`, `README.md` → binary lanes can run concurrently and completed provider tools immediately enter the gate; no test of all modalities crossing an actual action while capture is still active, and no guaranteed provider response before VAD ends a turn. |
+
+### What actually runs concurrently
+
+1. `native/main.rs:propose` starts a Live child for either provider, subscribes
+   to its media events, and starts `start_live_screen` only when screenshot
+   sharing is explicitly enabled. Independently, `voice::live_audio` starts
+   playback and starts recording only after unmute.
+2. `brain_link::drive_live` multiplexes child PCM output, latest-frame
+   updates and PCM input while the observation is waiting for a tool.
+   `live::dispatch` forwards audio and completed tool arguments independently
+   of VAD-end events. Both providers therefore *can* deliver a tool while
+   the mic is active from the client's perspective; their default automatic
+   response behavior does not prove this will happen before speech ends.
+3. Tool arguments pass through the line parser, gate, companion-arrival
+   check, expiry, cancellation and window/element revalidation. The mock
+   test `both_live_mocks_receive_changed_frames_and_tools_use_the_drive_gate`
+   verifies individual inbound/outbound media and tool/interrupt paths. It
+   is not a hardware or real-provider concurrency demonstration.
+4. The strongest disconfirming evidence is the PTT release/final callback in
+   `desktop/src/voice.ts` and the Live setup in `native/live.rs`: PTT only
+   invokes the task on final transcript; listen-first OpenAI sends no early
+   `response.create`, and listen-first Gemini sets `turnComplete: false`.
+   No automatic pre-end action claim is warranted for either provider.
+
+## CLI, verification, and distribution
+
+| Capability | Status | Freefall → openSkydive |
+| --- | --- | --- |
+| `doctor`, versions and provider ping | Partial | `ff/cli.py`: `--version`, `doctor --ping/--ping-spec` and permissions, model/key/local server diagnostics → `crates/cli/src/main.rs`: build/platform output only. |
+| Offline demo | Aligned | `freefall-client/OverlayDemo.swift`, `ff/providers/fake.py` → demo fixture CLI and desktop planner. Freefall Python CLI does not declare a top-level `demo` subcommand. |
+| `run` and common CLI flags | Missing | `ff/cli.py`: `--config --key-env --display --exclude-app --capture-backend --provider --decider --text --voice --voice-file --stt --dry-run --live --yes-live --max-turns --fps --runs-dir --no-tap --no-confirm --quiet` → no equivalent desktop-driving CLI. Bypass flags are not a proposal to relax local safeguards. |
+| Headless Swift and Rust clients | Missing | `app/Sources/freefall-client/`, `clients/{core,windows,linux}/`: connect, diagnose, scripted probes and UIA/AT-SPI clients → debug fixture CLI and Windows GUI only. |
+| Six-clock JSONL / `replay` | Partial | `ff/{clock,telemetry}.py`, `ff/cli.py`, `Client/ClientSession.swift` → native timing stderr and Windows p50/p95 script stage measurements; no six-clock per-run JSONL or replay. |
+| `bench capture` and `bench live` | Missing | `ff/bench_live.py`, `ff/cli.py` (capture/provider pings, fixture Live vs planner and JSON export) → no repeatable audio-to-action benchmark. |
+| Python/Swift/Rust protocol and parser conformance | Partial | `protocol/README.md`, `tests/test_protocol_spec.py`, Swift tests and `clients/core/tests/` → Rust schema + TS generation, protocol round-trip and spawned child mocks; no cross-implementation Freefall wire test (not wire-compatible). |
+| Engine, policy, voice, latency and UI fixtures | Partial | `tests/`, `app/Tests/`, `app/Sources/FixtureApp/`, `clients/scripts/fake_brain.py` → Rust tests, HTTP/WS mocks, Calculator/Notepad UIA and SendInput/WAV E2E; real cloud/mobile/macOS voice and sustained multimedia stress not established. |
+| Native macOS 14+, Windows and Linux | Partial | `README.md`, `clients/README.md`: macOS flagship, experimental Windows/Linux clients vary by feature → Windows implementation, cross-platform Rust/Tauri structure without equivalent macOS AX/ScreenCaptureKit or Linux AT-SPI execution. |
+| Install/build, local stable signing, permissions and CI | Partial | `Makefile`, `scripts/install.sh`, `app/scripts/`, `.github/workflows/` → source build only (`desktop/src-tauri/tauri.conf.json` disables bundle); no equivalent installer or signing flow. Signed/notarized downloads are also on the reference's roadmap. |
+
+## Production priorities
+
+1. Prove concurrency with scripted PCM, changed frames, provider audio,
+   and a gated tool before the input stream ends, for both Live adapters.
+   Keep this separate from any claim about when a real provider emits tools.
+2. Add human takeover without confusing injected input for physical input.
+   Treat partial-transcript action as explicit intent evaluation, not keyword
+   matching; never relax the native gate.
+3. Close the missing adapters, commands, MCP and platform packaging gaps.
+   Treat whole-display sharing as explicit consent, not as a parity default.
