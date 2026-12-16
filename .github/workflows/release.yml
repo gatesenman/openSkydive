@@ -18,6 +18,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: openskydive-*
@@ -29,4 +30,18 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$RELEASE_TAG" --verify-tag --draft --generate-notes installers/*.exe installers/*.dmg installers/*.deb
+          version="${RELEASE_TAG#v}"
+          notes="docs/RELEASE_NOTES_$RELEASE_TAG.md"
+          test "$(jq -r .version desktop/src-tauri/tauri.conf.json)" = "$version"
+          test -s "$notes"
+          shopt -s globstar nullglob
+          assets=()
+          for extension in exe msi dmg deb AppImage; do
+            files=(installers/**/*."$extension")
+            if (( ${#files[@]} == 0 )); then
+              echo "Missing .$extension installer" >&2
+              exit 1
+            fi
+            assets+=("${files[@]}")
+          done
+          gh release create "$RELEASE_TAG" --verify-tag --draft --title "openSkydive $RELEASE_TAG" --notes-file "$notes" "${assets[@]}"

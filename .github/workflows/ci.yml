@@ -18,14 +18,18 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            bundle: nsis
-            installer: "*.exe"
+            bundles: nsis,msi
+            installers: |
+              target/release/bundle/nsis/*.exe
+              target/release/bundle/msi/*.msi
           - os: macos-latest
-            bundle: dmg
-            installer: "*.dmg"
+            bundles: dmg
+            installers: target/release/bundle/dmg/*.dmg
           - os: ubuntu-24.04
-            bundle: deb
-            installer: "*.deb"
+            bundles: deb,appimage
+            installers: |
+              target/release/bundle/deb/*.deb
+              target/release/bundle/appimage/*.AppImage
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -41,7 +45,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libxdo-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libxdo-dev libfuse2t64
       - name: Install frontend dependencies
         working-directory: desktop
         run: npm ci
@@ -59,9 +63,9 @@ jobs:
         run: cargo test --locked --workspace
       - name: Build Tauri installer
         working-directory: desktop
-        run: npm run tauri -- build --ci --bundles ${{ matrix.bundle }} --no-sign -- --locked
+        run: npm run tauri -- build --ci --bundles ${{ matrix.bundles }} --no-sign -- --locked
       - uses: actions/upload-artifact@v4
         with:
-          name: openskydive-${{ matrix.bundle }}
-          path: target/release/bundle/${{ matrix.bundle }}/${{ matrix.installer }}
+          name: openskydive-${{ matrix.os }}
+          path: ${{ matrix.installers }}
           if-no-files-found: error
