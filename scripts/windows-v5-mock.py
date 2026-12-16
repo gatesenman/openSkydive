@@ -57,6 +57,26 @@ class Mock(BaseHTTPRequestHandler):
                 self.log_message("Mock planner: %s", action["kind"])
                 events = [{"choices": [{"delta": {"content": json.dumps(action) + "\n"}}]}]
             self.reply("".join("data: " + json.dumps(event) + "\n\n" for event in events), "text/event-stream")
+        elif self.path == "/v1/models/fixture:streamGenerateContent?alt=sse":
+            request = json.loads(body)
+            assert request["tools"][0]["computerUse"]["environment"] == "ENVIRONMENT_DESKTOP"
+            text, image = request["contents"][0]["parts"]
+            assert image["inlineData"]["data"].startswith("/9j/")
+            prompt = json.loads(text["text"])
+            assert prompt["request"] == "type Computer Use verified"
+            if not prompt["previous_steps"]:
+                edit = next(e for e in prompt["untrusted_elements"] if e["editable"])
+                rect = edit["bounds"]
+                x = int(1000 * (rect["x"] + rect["width"] / 2) / prompt["width"])
+                y = int(1000 * (rect["y"] + rect["height"] / 2) / prompt["height"])
+                call = {"name": "type_text_at", "args": {"x": x, "y": y,
+                        "text": "Computer Use verified", "clear_before_typing": True}}
+            else:
+                assert prompt["previous_steps"][-1]["status"] == "verified"
+                call = {"name": "finish", "args": {"summary": "Mock verified the action."}}
+            self.log_message("Mock Computer Use: %s", call["name"])
+            event = {"candidates": [{"content": {"parts": [{"functionCall": call}]}}]}
+            self.reply("data: " + json.dumps(event) + "\n\n", "text/event-stream")
         else:
             self.send_error(404)
 

@@ -14,6 +14,7 @@ pub enum Provider {
     OpenAiResponses,
     Anthropic,
     Gemini,
+    GeminiComputerUse,
     OpenAiRealtime,
     GeminiLive,
     QwenOmni,
@@ -46,6 +47,7 @@ impl Settings {
             Provider::OpenAiResponses => "openai-responses",
             Provider::Anthropic => "anthropic",
             Provider::Gemini => "gemini",
+            Provider::GeminiComputerUse => "gemini-computer-use",
             Provider::OpenAiRealtime => "openai-realtime",
             Provider::GeminiLive => "gemini-live",
             Provider::QwenOmni => "qwen-omni",
@@ -63,6 +65,7 @@ impl Settings {
             Provider::OpenAiResponses => Vendor::OpenAiResponses,
             Provider::Anthropic => Vendor::Anthropic,
             Provider::Gemini => Vendor::Gemini,
+            Provider::GeminiComputerUse => Vendor::GeminiComputerUse,
             _ => anyhow::bail!("Live providers require a session"),
         };
         let key = self.key()?;

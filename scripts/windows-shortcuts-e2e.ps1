@@ -1,4 +1,4 @@
-param([string]$Evidence = (Join-Path $HOME 'e2e-evidence'), [switch]$Early, [switch]$Responses, [switch]$Qwen)
+param([string]$Evidence = (Join-Path $HOME 'e2e-evidence'), [switch]$Early, [switch]$Responses, [switch]$Qwen, [switch]$ComputerUse)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root 'target/debug/openskydive-desktop.exe'
@@ -143,19 +143,22 @@ try {
 
     Press 'Settings'
     if ($Qwen) { Pick 'Provider' 'Qwen Omni (experimental)' }
+    elseif ($ComputerUse) { Pick 'Provider' 'Gemini Computer Use' }
     elseif ($Responses) { Pick 'Provider' 'OpenAI Responses' }
     else { Pick 'Provider' 'OpenAI-compatible' }
     Fill 'Model name' 'fixture'
     if ($Qwen) {
         Fill 'WebSocket URL (optional)' 'ws://127.0.0.1:8776/'
+    } else {
+        Fill 'Base URL (optional)' 'http://127.0.0.1:8777/v1'
+    }
+    if ($Qwen -or $ComputerUse) {
         $share = Wait-For 'Share screenshots checkbox' {
             $window.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition) |
                 Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::CheckBox -and
                     $_.Current.Name -like 'Share screenshots with the provider*' } | Select-Object -First 1
         }
         $share.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
-    } else {
-        Fill 'Base URL (optional)' 'http://127.0.0.1:8777/v1'
     }
     Press 'Done'
     Pick 'Target window' $editor.MainWindowTitle -Refresh
@@ -170,6 +173,21 @@ try {
         }
     }
     if ([ShortcutWindow]::ReadEditor($editorControl) -ne 'Disposable shortcut test document') { throw 'Wrong scratch document selected' }
+    if ($ComputerUse) {
+        Fill 'Message' 'type Computer Use verified'
+        Press 'Send message'
+        $null = Wait-For 'Computer Use waits for confirmation' { Named $window 'Approve' ([Windows.Automation.ControlType]::Button) }
+        if ([ShortcutWindow]::ReadEditor($editorControl) -ne 'Disposable shortcut test document') { throw 'Computer Use wrote before approval' }
+        Press 'Approve'
+        $null = Wait-For 'Computer Use action updated scratch document' {
+            [ShortcutWindow]::ReadEditor($editorControl) -eq 'Computer Use verified'
+        }
+        $null = Wait-For 'Computer Use mock received verified receipt' {
+            Select-String -LiteralPath $errLog -Pattern 'Mock Computer Use: finish' -Quiet
+        }
+        Write-Host 'Gemini Computer Use: screenshot grounding reached local approval; Notepad write verified after approval'
+        return
+    }
     if ($Qwen) {
         Fill 'Message' 'type Qwen verified'
         Press 'Send message'
