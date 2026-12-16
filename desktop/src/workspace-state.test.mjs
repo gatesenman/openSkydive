@@ -79,6 +79,13 @@ test("presets follow the reference order, select a recommendation, and reset out
   assert.deepEqual(filterModels(["google/gemini", "qwen:7b", "qwen:14b"], " QWEN:7 "), ["qwen:7b"]);
 });
 
+test("local model onboarding, progress, and storage recovery are translated", () => {
+  for (const phrase of ["Use a free local model (no key)", "Set up real-time voice", "Download model",
+    "Cancel download", "Retry download", "Not enough available storage. Free up disk space and retry."]) {
+    for (const language of ["zh-CN", "ja", "ko"]) assert.notEqual(translate(language, phrase), phrase);
+  }
+});
+
 test("a legacy compatible endpoint and its model survive as a Custom preset", () => {
   const settings = decodeSettings('{"version":1,"settings":{"provider":"open_ai","baseUrl":"http://127.0.0.1:8080/v1","model":"local"}}');
   assert.equal(settings.provider, "custom");

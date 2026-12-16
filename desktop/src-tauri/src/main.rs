@@ -2,6 +2,7 @@
 
 #[cfg(windows)]
 mod input_takeover;
+mod local_setup;
 mod perception;
 mod policy;
 mod voice;
@@ -1335,6 +1336,7 @@ fn main() {
         .manage(policy::Policy::default())
         .manage(voice::Voice::default())
         .manage(voice::Speaker::default())
+        .manage(local_setup::Operation::default())
         .on_window_event(|window, event| {
             if window.label() != "main"
                 || !matches!(
@@ -1370,6 +1372,12 @@ fn main() {
             save_key,
             provider_has_key,
             provider_models,
+            local_setup::local_status,
+            local_setup::local_install,
+            local_setup::local_start,
+            local_setup::local_pull,
+            local_setup::local_cancel,
+            local_setup::open_ollama_download,
             check_brain,
             open_provider_key_page,
             stop,

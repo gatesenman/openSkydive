@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "./i18n";
 import type { LanguagePreference } from "./locale";
 import { ModelSettings } from "./model-settings";
-import { isLive, onboardingSteps, usesCompatibleSpeech, type Settings, type TargetWindow, type Theme } from "./workspace-state";
+import { isLive, onboardingSteps, selectProvider, usesCompatibleSpeech, type Settings, type TargetWindow, type Theme } from "./workspace-state";
 
 const avatar = new URL("../icon.svg", import.meta.url).href;
 
@@ -119,6 +119,16 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, target,
           </section>}
           <section className="settings-section" hidden={!show(1)}>
             <h3><Bot size={17} />{t("Model provider")}</h3>
+            {setup && <div className="provider-actions" role="group" aria-label={t("Choose a setup path")}>
+              <button type="button" className="button secondary" aria-pressed={settings.provider === "ollama"} onClick={() => {
+                if (settings.provider !== "ollama") setSettings(selectProvider(settings, "ollama"));
+              }}>{t("Use a free local model (no key)")}</button>
+              <button type="button" className="button secondary" aria-pressed={settings.provider !== "ollama" && settings.provider !== "demo" && settings.provider !== "codex"} onClick={() => {
+                if (["ollama", "demo", "codex"].includes(settings.provider)) setSettings(selectProvider(settings, "open_router"));
+              }}>{t("Use a cloud key")}</button>
+              {!isLive(settings.provider) && <button type="button" className="button secondary"
+                onClick={() => setSettings(selectProvider(settings, "open_ai_realtime"))}>{t("Set up real-time voice")}</button>}
+            </div>}
             <ModelSettings settings={settings} setSettings={setSettings} visible={show(1)} />
           </section>
           <section className="settings-section" hidden={!show(2)}>
@@ -132,7 +142,8 @@ export function SettingsDialog({ settings, setSettings, theme, setTheme, target,
               </label>
             </>}
             <h4>{t("What leaves this device")}</h4>
-            <p>{settings.provider === "demo"
+            <p>{settings.provider === "ollama" ? t("The model runs on this computer. Downloading Ollama and model files needs internet access. Voice transcription is not included.")
+              : settings.provider === "demo"
               ? t("Offline demo does not send requests, window data, or audio to a model provider.")
               : t("The configured provider receives your requests, selected-window accessibility labels and values, and prior step results. It receives window images only when you enable screenshot sharing.")}</p>
             {usesCompatibleSpeech(settings.provider) && <p>{t("Holding the mic sends audio for transcription. If you choose provider speech, reply text is sent for synthesis.")}</p>}

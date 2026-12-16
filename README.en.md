@@ -106,6 +106,10 @@ not proof that an arbitrary action had its intended effect.
 
 Choose a provider in Settings to load its recommended model. Save a key if
 needed, then search the provider's model list or enter a model manually.
+For keyless text control, choose **Use a free local model (no key)** in setup.
+On Windows, the app can install and start Ollama, then download a recommended
+Qwen vision model. On macOS and Linux, install Ollama from its official site
+first. Model downloads require internet access; local models do not provide speech transcription.
 Only Custom and some advanced connections need a URL. Keys are stored in the OS
 keychain. With a Live provider selected, click the central microphone to start
 listening for a spoken instruction. If the provider detects speech interrupting a

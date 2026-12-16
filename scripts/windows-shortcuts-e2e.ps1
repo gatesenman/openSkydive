@@ -1,9 +1,9 @@
-param([string]$Evidence = (Join-Path $HOME 'e2e-evidence'), [switch]$Early, [switch]$Responses, [switch]$Qwen, [switch]$ComputerUse, [switch]$Inspection, [switch]$Onboarding, [switch]$Presets, [switch]$FinalScreenshots, [ValidateSet('en', 'zh-CN', 'ja', 'ko')][string]$Language, [string]$DesktopExe)
+param([string]$Evidence = (Join-Path $HOME 'e2e-evidence'), [switch]$Early, [switch]$Responses, [switch]$Qwen, [switch]$ComputerUse, [switch]$Inspection, [switch]$Onboarding, [switch]$Presets, [switch]$LocalModel, [switch]$FinalScreenshots, [ValidateSet('en', 'zh-CN', 'ja', 'ko')][string]$Language, [string]$DesktopExe)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $exe = if ($DesktopExe) { (Resolve-Path -LiteralPath $DesktopExe).Path } else { Join-Path $root 'target/debug/openskydive-desktop.exe' }
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-if ($FinalScreenshots -or $Language -or $Presets) { Add-Type -AssemblyName System.Drawing }
+if ($FinalScreenshots -or $Language -or $Presets -or $LocalModel) { Add-Type -AssemblyName System.Drawing }
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -44,7 +44,7 @@ function Named($Scope, $Name, $Type) {
 }
 
 function Save-FinalScreen($Name) {
-    if (-not ($FinalScreenshots -or $Language -or $Presets)) { return }
+    if (-not ($FinalScreenshots -or $Language -or $Presets -or $LocalModel)) { return }
     Start-Sleep -Milliseconds 300
     $rect = $window.Current.BoundingRectangle
     $size = [Drawing.Size]::new([int]$rect.Width, [int]$rect.Height)
@@ -52,7 +52,7 @@ function Save-FinalScreen($Name) {
     $graphics = [Drawing.Graphics]::FromImage($image)
     try {
         $graphics.CopyFromScreen([int]$rect.X, [int]$rect.Y, 0, 0, $size)
-        $file = if ($Presets) { "$Name.png" } elseif ($Language) { "i18n-$Language-$Name.png" } else { "final-$Name.png" }
+        $file = if ($Presets -or $LocalModel) { "$Name.png" } elseif ($Language) { "i18n-$Language-$Name.png" } else { "final-$Name.png" }
         $image.Save((Join-Path $Evidence $file), [Drawing.Imaging.ImageFormat]::Png)
     } finally {
         $graphics.Dispose()
@@ -134,6 +134,7 @@ $mock = $editor = $panel = $talk = $null
 try {
     $mockArgs = @('-u', ('"' + (Join-Path $PSScriptRoot 'windows-v5-mock.py') + '"'), ('"' + $wav + '"'), '--port', '8777')
     if ($Early) { $mockArgs += '--early' }
+    if ($LocalModel) { $mockArgs += '--local-model' }
     if ($Language) { $mockArgs += @('--locale', $Language) }
     if ($Qwen) {
         $mock = Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
@@ -158,6 +159,31 @@ try {
     $hwnd = [IntPtr]$window.Current.NativeWindowHandle
     $null = Wait-For 'panel visibly initialized' { [ShortcutWindow]::IsWindowVisible($hwnd) }
     $null = Wait-For 'panel setup or workspace' { (Named $window 'Set up later') -or (Named $window 'Settings') }
+    if ($LocalModel) {
+        Press 'Continue'
+        Press 'Use a free local model (no key)'
+        Press 'Advanced connection settings'
+        Fill 'Base URL (optional)' 'http://127.0.0.1:8777'
+        Press 'Advanced connection settings'
+        $null = Wait-For 'loopback Ollama detected' { Named $window 'Ollama is running on this computer.' }
+        if (Named $window 'API key') { throw 'Local setup requested a key' }
+        Fill 'Model name' 'manual-before-download'
+        Save-FinalScreen 'local-model-onboarding'
+        Press 'Download model'
+        $null = Wait-For 'local disk space error' { Named $window 'Not enough available storage. Free up disk space and retry.' }
+        Save-FinalScreen 'local-model-error'
+        Press 'Retry download'
+        $null = Wait-For 'download progress' { Named $window 'Download progress' }
+        $null = Wait-For 'download byte progress' { Named $window '45% of current file' }
+        Save-FinalScreen 'local-model-download'
+        $null = Wait-For 'download installed and selected' {
+            $field = Named $window 'Model name' ([Windows.Automation.ControlType]::Edit)
+            $field -and $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -match '^qwen2\.5vl:[37]b$' -and
+                (Named $window 'Local model ready.')
+        }
+        Write-Host 'Local model: keyless onboarding, mock Ollama detection, disk error recovery, download progress, and automatic model selection verified'
+        return
+    }
     if ($Onboarding) {
         $null = Wait-For 'first-run setup' { Named $window 'Set up openSkydive' }
         Pick 'Setup target' $editor.MainWindowTitle -Refresh

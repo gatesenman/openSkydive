@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { LockKeyhole } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "./i18n";
+import { LocalModel } from "./local-model";
 import { resolveLanguage } from "./locale";
 import { filterModels, isLive, preset, providers, selectProvider, type Provider, type Settings } from "./workspace-state";
 
@@ -142,6 +143,7 @@ export function ModelSettings({ settings, setSettings, visible }: {
     {provider === "demo" && <p>{t("The offline demo runs locally and doesn’t need an API key.")}</p>}
     {provider === "codex" && <p>{t("ChatGPT plan does not use an API key. Codex CLI planning is not available in this build.")}</p>}
     {provider === "ollama" && <p>{t("Run Ollama on this computer. No API key is needed.")}</p>}
+    {visible && provider === "ollama" && <LocalModel endpoint={endpoint} model={model} onSelect={model => setSettings({ ...current.current, model })} />}
     {provider === "open_router" && <p>{t("One key for many models.")}</p>}
     {provider === "custom" && urlField}
     {provider !== "custom" && (provider === "ollama" || endpoint || isLive(provider) || provider === "open_ai_responses" || provider === "gemini_computer_use") &&

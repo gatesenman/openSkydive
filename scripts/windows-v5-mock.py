@@ -2,6 +2,7 @@ import argparse
 import io
 import json
 import struct
+import time
 import wave
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -22,7 +23,9 @@ class Mock(BaseHTTPRequestHandler):
                 return
             body = {"data": [{"id": "fixture-recommended"}, {"id": "fixture-search"}]}
         elif self.path == "/api/tags":
-            body = {"models": [{"name": "llama3.2:3b"}, {"name": "qwen2.5vl:7b"}]}
+            body = {"models": [{"name": "llama3.2:3b"}] if not self.server.local_test else []}
+            if self.server.local_model:
+                body["models"].append({"name": self.server.local_model})
         else:
             self.send_error(404)
             return
@@ -33,7 +36,22 @@ class Mock(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
-        if self.path == "/v1/audio/transcriptions":
+        if self.path == "/api/pull":
+            request = json.loads(body)
+            assert request["model"] in ("qwen2.5vl:3b", "qwen2.5vl:7b") and request["stream"]
+            if not getattr(self.server, "pull_attempted", False):
+                self.server.pull_attempted = True
+                self.reply('{"error":"no space left on device"}\n', "application/x-ndjson")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.end_headers()
+            self.wfile.write(b'{"status":"pulling blob","completed":450,"total":1000}\n')
+            self.wfile.flush()
+            time.sleep(5)
+            self.server.local_model = request["model"]
+            self.wfile.write(b'{"status":"success"}\n')
+        elif self.path == "/v1/audio/transcriptions":
             fixture = self.server.locale
             if fixture:
                 assert b'name="language"\r\n\r\n' + fixture["hint"].encode() + b"\r\n" in body
@@ -125,11 +143,14 @@ if __name__ == "__main__":
     parser.add_argument("wav", type=Path)
     parser.add_argument("--port", type=int, default=8775)
     parser.add_argument("--early", action="store_true")
+    parser.add_argument("--local-model", action="store_true")
     parser.add_argument("--locale", choices=("en", "zh-CN", "ja", "ko"))
     args = parser.parse_args()
     write_fixture(args.wav, args.early)
     with HTTPServer(("127.0.0.1", args.port), Mock) as server:
         server.early = args.early
+        server.local_test = args.local_model
+        server.local_model = None if args.local_model else "qwen2.5vl:7b"
         server.locale = json.loads(Path(__file__).with_name("i18n-fixtures.json").read_text(encoding="utf-8"))[args.locale] if args.locale else None
         print(f"Mock ready at http://127.0.0.1:{args.port}/v1", flush=True)
         server.serve_forever()

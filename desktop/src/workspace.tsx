@@ -333,7 +333,7 @@ export function Workspace() {
             {announcing && <span>{t(liveListening ? "Speak to interrupt" : "Hold Ctrl+Space to interrupt")}</span>}
             {transcript && <span className="voice-transcript" aria-label={t("Voice transcript")}>{transcript}</span>}
           </div>
-          {!listening && !running && !announcing && <small>{t(needsVoiceSetup ? "Set up a voice provider, or try Offline demo with text." : isLive(settings.provider) ? "Click the mic for a live conversation." : "Hold to talk · Ctrl+Space on Windows")}</small>}
+          {!listening && !running && !announcing && <small>{t(settings.provider === "ollama" ? "Local models use text. Set up a voice provider to speak." : needsVoiceSetup ? "Set up a voice provider, or try Offline demo with text." : isLive(settings.provider) ? "Click the mic for a live conversation." : "Hold to talk · Ctrl+Space on Windows")}</small>}
         </section>
         <main className="chat" ref={chat}>
           {!turns.length && settings.provider === "demo" && <Welcome target={selected?.title} demo suggest={request => { setDraft(request); setTextOpen(true); requestAnimationFrame(() => textarea.current?.focus()); }} />}
@@ -350,7 +350,11 @@ export function Workspace() {
               </div>)}
             </dl>
           </details>
-          {notice && <p className="notice" role="status"><CircleAlert size={13} /> {t(notice)}</p>}
+          {notice && <div className="notice" role="status"><CircleAlert size={13} /> {t(notice)}
+            {/mic|audio capture/i.test(notice) && <button type="button" className="button secondary" onClick={() => {
+              void invoke("open_microphone_privacy").catch(error => setNotice(String(error)));
+            }}>{t("Microphone permissions")}</button>}
+          </div>}
           {liveNotice && <p className="notice" role="status">{t("Live assistant:")} {t(liveNotice)}</p>}
           <form className="composer" onSubmit={event => { event.preventDefault(); send(); }}>
             <button type="button" className="text-toggle" aria-expanded={textOpen} onClick={() => {

@@ -52,7 +52,7 @@ fn https_or_loopback(raw: &str) -> Result<Url, CatalogError> {
     }
 }
 
-pub(crate) fn local_base(raw: &str) -> Result<Url, CatalogError> {
+pub fn local_base(raw: &str) -> Result<Url, CatalogError> {
     let mut url = https_or_loopback(raw)?;
     if !loopback(&url) || !matches!(url.path().trim_end_matches('/'), "" | "/v1") {
         return Err(CatalogError::InvalidUrl);
